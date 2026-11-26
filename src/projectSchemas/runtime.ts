@@ -556,11 +556,16 @@ export const ProjectRuntimeSchema = z
         });
       }
       const hasByo = efsCount > 0 || s3Count > 0;
-      if (hasByo && data.networkMode !== "VPC") {
+      // The service accepts BYO access-point mounts only in VPC mode, or in PUBLIC mode on V2 (the
+      // public endpoint path). It reads an explicit networkMode (unset is neither) and the effective
+      // platform version (unset runs as V1), so gate on the same explicit PUBLIC + V2 here. See
+      // YggdrasillControlPlaneService VolumeConfigurationValidator.validateByoStorageNetworkMode.
+      const isPublicV2 = data.networkMode === "PUBLIC" && data.platformVersion === "V2";
+      if (hasByo && data.networkMode !== "VPC" && !isPublicV2) {
         ctx.addIssue({
           code: "custom",
           message:
-            "efsAccessPoint and s3FilesAccessPoint filesystem mounts require networkMode: VPC",
+            "efsAccessPoint and s3FilesAccessPoint filesystem mounts require networkMode: VPC, or networkMode: PUBLIC with platformVersion: V2",
           path: ["filesystemConfigurations"],
         });
       }

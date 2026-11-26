@@ -1193,6 +1193,35 @@ describe("mapHarnessToExportPlan runtime spec entry", () => {
     expect(result.runtime.executionRoleArn).toBeUndefined();
   });
 
+  test("stamps platformVersion V2 for a PUBLIC access-point mount so the runtime validates", () => {
+    // A deployed PUBLIC harness carrying access-point mounts reaches the mapper as a HarnessSpec.
+    // The harness spec has no platformVersion, and a PUBLIC access-point mount is invalid without
+    // V2, so the exporter must stamp it or the exported runtime is rejected later.
+    const vpcSpec = harness({
+      networkMode: "VPC",
+      networkConfig: { subnets: ["subnet-12345678"], securityGroups: ["sg-12345678"] },
+      efsAccessPoints: [
+        {
+          accessPointArn:
+            "arn:aws:elasticfilesystem:us-east-1:111122223333:access-point/fsap-0123456789abcdef0",
+          mountPath: "/mnt/tools",
+        },
+      ],
+    });
+    const publicSpec: HarnessSpec = { ...vpcSpec, networkMode: "PUBLIC", networkConfig: undefined };
+
+    const result = plan({ spec: publicSpec });
+
+    expect(result.runtime.networkMode).toBe("PUBLIC");
+    expect(result.runtime.platformVersion).toBe("V2");
+    expect(result.runtime.networkConfig).toBeUndefined();
+
+    // The exported runtime must validate inside a project spec rather than be rejected later.
+    const spec = projectSpec();
+    spec.runtimes.push(result.runtime);
+    expect(() => ProjectSpecSchema.parse(spec)).not.toThrow(z.ZodError);
+  });
+
   test("the produced entry validates inside a project spec", () => {
     const result = plan({});
     const spec = projectSpec();
