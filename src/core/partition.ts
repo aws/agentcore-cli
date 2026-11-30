@@ -43,6 +43,24 @@ export function supportsRuntimeV2(region: string): boolean {
 }
 
 /**
+ * Commercial regions where AgentCore Memory is not available. Remove a region here once Memory
+ * launches in it.
+ */
+export const NO_MEMORY_REGIONS: ReadonlySet<string> = new Set([
+  "eu-south-1",
+  "ap-southeast-5",
+  "ap-southeast-7",
+]);
+
+/**
+ * Whether AgentCore Memory is available in `region`. It is not in the China (aws-cn) partition
+ * or in NO_MEMORY_REGIONS. A region not listed counts as having Memory.
+ */
+export function supportsMemory(region: string): boolean {
+  return !isChinaRegion(region) && !NO_MEMORY_REGIONS.has(region);
+}
+
+/**
  * True when the CLI is operating in a China (aws-cn) context: the caller's
  * resolved region (when provided — telemetry resolves through the same chain
  * as withRegion) or the ambient AWS region env vars point at a China region,

@@ -1,9 +1,9 @@
-import { isChinaRegion, supportsRuntimeV2 } from "../../../core/partition";
+import { isChinaRegion, supportsMemory, supportsRuntimeV2 } from "../../../core/partition";
 import {
   BMA_CN_MESSAGE,
   HARNESS_CN_MESSAGE,
-  MEMORY_STRIPPED_CN_MESSAGE,
   chinaModelProviderRestriction,
+  memoryStrippedMessage,
 } from "../../../core/project/manager";
 import { hasBoxProfile } from "../../../core/project/templates/boxProfile";
 import { RegionUnsupportedFeatureError } from "../../../errors";
@@ -29,19 +29,19 @@ export function validateCreateRegionSupport(input: CreateProjectInput, region: s
 }
 
 /**
- * Drops the defaults a China (aws-cn) region cannot provision — today the
- * template's default memory, since AgentCore Memory is not available there.
- * Shared by the CLI and the interactive wizard, and run only after
- * validateCreateRegionSupport has passed the hard restrictions. Returns the
- * notice to show the user, or undefined when nothing was dropped.
+ * Drops the defaults `region` cannot provision — today the template's default
+ * memory, where AgentCore Memory is not available (China, and the regions in
+ * NO_MEMORY_REGIONS). Shared by the CLI and the interactive wizard, and run
+ * only after validateCreateRegionSupport has passed the hard restrictions.
+ * Returns the notice to show the user, or undefined when nothing was dropped.
  */
 export function stripCreateRegionUnavailableDefaults(
   input: CreateProjectInput,
   region: string,
 ): string | undefined {
-  if (!isChinaRegion(region) || input.scaffoldRuntimeInput?.memory === undefined) return undefined;
+  if (supportsMemory(region) || input.scaffoldRuntimeInput?.memory === undefined) return undefined;
   input.scaffoldRuntimeInput.memory = undefined;
-  return MEMORY_STRIPPED_CN_MESSAGE;
+  return memoryStrippedMessage(region);
 }
 
 /**

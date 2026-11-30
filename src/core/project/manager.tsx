@@ -130,7 +130,7 @@ import {
   RegionUnsupportedFeatureError,
   ResourceNotFoundError,
 } from "../../errors/errors";
-import { isChinaRegion } from "../partition";
+import { isChinaRegion, supportsMemory } from "../partition";
 import z from "zod";
 import { CdkBackend, type TransactionSearchEnabler } from "./backends/cdk";
 import {
@@ -362,6 +362,18 @@ export function cnUnsupportedResourceMessage(resourceType: string): string {
 export const MEMORY_STRIPPED_CN_MESSAGE =
   "AgentCore Memory is not available in China regions (cn-north-1, cn-northwest-1); " +
   "scaffolding without the default memory";
+
+/**
+ * The note shown when the default memory is dropped from a scaffold because AgentCore Memory is
+ * not available in `region`. A China region gets MEMORY_STRIPPED_CN_MESSAGE. Like that message,
+ * the rendered code keeps the memory module, so a memory can be added later without code changes.
+ */
+export function memoryStrippedMessage(region: string): string {
+  if (isChinaRegion(region)) return MEMORY_STRIPPED_CN_MESSAGE;
+  return (
+    `AgentCore Memory is not available in ${region}; ` + "scaffolding without the default memory"
+  );
+}
 
 /**
  * Shown when a LiteLLM runtime template targets a China (aws-cn) region without
@@ -680,6 +692,20 @@ export class FsProjectManager implements ProjectManager {
     return region !== undefined && isChinaRegion(region);
   }
 
+  /**
+   * The first region of the project where AgentCore Memory is not available, or undefined when
+   * Memory is available in all of them. The regions are those of the deployment targets, or the
+   * CLI's resolved region when no target exists yet, as in {@link isChinaProject}.
+   */
+  private async memoryUnavailableRegion(
+    project: Project,
+    region: string | undefined,
+  ): Promise<string | undefined> {
+    const targets = await this.listTargets(project);
+    const regions = targets.length > 0 ? targets.map((target) => target.region) : [region];
+    return regions.find((each) => each !== undefined && !supportsMemory(each));
+  }
+
   public async *addResource(
     project: Project,
     input: AddResourceInput,
@@ -762,7 +788,7 @@ export class FsProjectManager implements ProjectManager {
     // kinds in CN_SUPPORTED_ADD_KINDS (Runtime, Gateway, credential). Runtimes additionally gate on the model provider
     // — Bedrock/Anthropic/OpenAI/Gemini are unreachable, LiteLLM needs an
     // explicit model id (its default routes to Bedrock) — and the default
-    // memory is dropped from the scaffold (see MEMORY_STRIPPED_CN_MESSAGE);
+    // memory is dropped from the scaffold (see the memory check below);
     // provider-free scaffolds (framework "none": minimal, MCP) stay available
     // as the bring-your-own-implementation path.
     //
@@ -793,10 +819,20 @@ export class FsProjectManager implements ProjectManager {
         if (restriction !== undefined) {
           throw new RegionUnsupportedFeatureError(restriction);
         }
-        if (scaffold.memory !== undefined) {
-          input.resourceConfig.scaffoldRuntimeInput.memory = undefined;
-          yield { type: "step", message: MEMORY_STRIPPED_CN_MESSAGE };
-        }
+      }
+    }
+
+    // A runtime template's default memory is dropped when a project region has no AgentCore
+    // Memory: China, and the regions in NO_MEMORY_REGIONS.
+    if (
+      input.resourceType === "runtime" &&
+      !isRuntimeDocsConfig(input.resourceConfig) &&
+      input.resourceConfig.scaffoldRuntimeInput.memory !== undefined
+    ) {
+      const noMemoryRegion = await this.memoryUnavailableRegion(project, options.region);
+      if (noMemoryRegion !== undefined) {
+        input.resourceConfig.scaffoldRuntimeInput.memory = undefined;
+        yield { type: "step", message: memoryStrippedMessage(noMemoryRegion) };
       }
     }
 

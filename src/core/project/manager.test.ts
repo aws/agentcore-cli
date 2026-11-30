@@ -30,6 +30,7 @@ import {
   LITELLM_MODEL_ID_REQUIRED_CN_MESSAGE,
   MEMORY_STRIPPED_CN_MESSAGE,
   MODEL_PROVIDER_RUNTIMES_CN_MESSAGE,
+  memoryStrippedMessage,
   chinaModelProviderRestriction,
   modelProviderOverridableCnMessage,
 } from "./manager";
@@ -1964,6 +1965,61 @@ describe("FsProjectManager.addResource", () => {
       );
 
       expect(steps.join("\n")).toContain(MEMORY_STRIPPED_CN_MESSAGE);
+      expect(String(error)).toContain("uv is missing");
+    });
+
+    // A new runtime with the template's default memory. The tests above set the memory of the
+    // shared LITELLM_RUNTIME to undefined, so these tests do not use it.
+    function strandsRuntimeWithMemory() {
+      const scaffoldRuntimeInput = resolveRuntimeTemplateShortcut("agent-python-strands", {
+        runtimeName: "mem",
+      });
+      expect(scaffoldRuntimeInput.memory).toBeDefined();
+      return {
+        resourceType: "runtime" as const,
+        resourceConfig: { name: "mem", scaffoldRuntimeInput },
+      };
+    }
+
+    test.each(["eu-south-1", "ap-southeast-5", "ap-southeast-7"])(
+      "a %s target drops the default memory",
+      async (region) => {
+        await inTempDirectory();
+        const { subject, project } = await projectWithTarget(region, "uv");
+        const input = strandsRuntimeWithMemory();
+
+        const { steps, error } = await collectSteps(subject.addResource(project, input));
+
+        expect(memoryStrippedMessage(region)).toContain(region);
+        expect(steps.join("\n")).toContain(memoryStrippedMessage(region));
+        expect(input.resourceConfig.scaffoldRuntimeInput.memory).toBeUndefined();
+        expect(String(error)).toContain("uv is missing");
+      },
+    );
+
+    test("with no target yet, a resolved region with no Memory drops the default memory", async () => {
+      await inTempDirectory();
+      const { subject, project } = await projectWithoutTarget();
+      const input = strandsRuntimeWithMemory();
+
+      const { steps, error } = await collectSteps(
+        subject.addResource(project, input, { region: "ap-southeast-5" }),
+      );
+
+      expect(steps.join("\n")).toContain(memoryStrippedMessage("ap-southeast-5"));
+      expect(input.resourceConfig.scaffoldRuntimeInput.memory).toBeUndefined();
+      expect(String(error)).toContain("uv is missing");
+    });
+
+    test("a target with Memory keeps the default memory", async () => {
+      await inTempDirectory();
+      const { subject, project } = await projectWithTarget("us-east-1", "uv");
+      const input = strandsRuntimeWithMemory();
+
+      const { steps, error } = await collectSteps(subject.addResource(project, input));
+
+      expect(steps.join("\n")).not.toContain("scaffolding without the default memory");
+      expect(input.resourceConfig.scaffoldRuntimeInput.memory).toBeDefined();
       expect(String(error)).toContain("uv is missing");
     });
 

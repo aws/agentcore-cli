@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { isChinaContext, isChinaRegion, supportsRuntimeV2 } from "./partition";
+import { isChinaContext, isChinaRegion, supportsMemory, supportsRuntimeV2 } from "./partition";
 
 describe("isChinaRegion", () => {
   test.each(["cn-north-1", "cn-northwest-1"])("returns true for %s", (region) => {
@@ -36,6 +36,23 @@ describe("supportsRuntimeV2", () => {
   ])("returns false for %s", (region) => {
     expect(supportsRuntimeV2(region)).toBe(false);
   });
+});
+
+describe("supportsMemory", () => {
+  // ap-east-9 is not a region: one this CLI does not know of counts as having Memory.
+  test.each(["us-west-2", "us-east-1", "eu-west-1", "eu-south-2", "ap-southeast-1", "ap-east-9"])(
+    "returns true for %s",
+    (region) => {
+      expect(supportsMemory(region)).toBe(true);
+    },
+  );
+
+  test.each(["eu-south-1", "ap-southeast-5", "ap-southeast-7", "cn-north-1", "cn-northwest-1"])(
+    "returns false for %s",
+    (region) => {
+      expect(supportsMemory(region)).toBe(false);
+    },
+  );
 });
 
 describe("isChinaContext", () => {
