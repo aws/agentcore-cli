@@ -5,7 +5,7 @@ import { existsSync } from "node:fs";
 import { cp, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import z from "zod";
 import { E2E_PREFIX, TAGS } from "../constants";
 import { CliRunner, parseResult, type RunResult } from "../helpers/run";
@@ -229,6 +229,11 @@ const LocalRuntimeInvokeResponseSchema = RuntimeInvokeResponseSchema.extend({
 });
 const DeployResponseSchema = z.object({ message: z.string() });
 const JsonObjectSchema = z.record(z.string(), z.unknown());
+const TracesSchema = z.object({
+  traces: z.array(
+    z.object({ traceId: z.string(), spanCount: z.union([z.string(), z.number()]).optional() }),
+  ),
+});
 const McpResponseSchema = z.object({
   jsonrpc: z.literal("2.0"),
   id: z.unknown(),
@@ -870,6 +875,117 @@ describe.skipIf(!BOX_DEPLOYS)(
             (reply) => expect(reply.product).toMatch(/Chrom/i),
           );
           await assertRunsInBox(cli, projectDir);
+        });
+      },
+    );
+
+    // With OTEL on, as the template has it, box sends the agent's OpenTelemetry logs and its own
+    // policy records to the runtime's log group (`[telemetry.agentcore]`), and the spans of the
+    // agent and of box to X-Ray and the runtime's spans stream (`[telemetry.agentcore_traces]`).
+    // The test reads them back through `agentcore logs` and `agentcore traces`, as a user does.
+    test.concurrent(
+      "a boxed agent's OpenTelemetry logs, box's records and the traces reach CloudWatch",
+      { timeout: DEPLOY_TEST_TIMEOUT + 10 * 60 * 1000 },
+      async () => {
+        const projectDir = await createTemplateProject(cli, strands, { deploys: true });
+        // The resource of the agent's spans and logs, which the Runtime names after the runtime.
+        const service = `${basename(projectDir)}_default_${CREATED_RUNTIME_NAME}.DEFAULT`;
+        await deployed(cli, projectDir, async () => {
+          await ask(
+            cli,
+            projectDir,
+            CREATED_RUNTIME_NAME,
+            getSessionId("box-otel"),
+            "Reply with a short greeting.",
+          );
+          await assertRunsInBox(cli, projectDir);
+          const logs = (query: string) =>
+            cli.run(
+              [
+                "logs",
+                "runtime",
+                "--name",
+                CREATED_RUNTIME_NAME,
+                "--since",
+                "30m",
+                "--query",
+                query,
+              ],
+              projectDir,
+            );
+          // The agent's OpenTelemetry log records, under the runtime's resource.
+          await retry(
+            async () => {
+              const found = await logs(`"${service}"`);
+              expect(found.exitCode).toBe(0);
+              expect(found.stdout).toMatch(/"resource"/);
+              expect(found.stdout).toContain(service);
+            },
+            5 * 60 * 1000,
+            20 * 1000,
+          );
+          // Box's own policy records for the agent's calls, with their verdict.
+          await retry(
+            async () => {
+              const found = await logs('"strands.box.policy.verdict"');
+              expect(found.exitCode).toBe(0);
+              expect(found.stdout).toContain("strands.box.policy.verdict");
+            },
+            5 * 60 * 1000,
+            20 * 1000,
+          );
+          // A trace of the invoke, with the agent's spans and box's.
+          const traceId = await retry(
+            async () => {
+              const listed = parseResult(
+                TracesSchema,
+                await cli.run(
+                  [
+                    "traces",
+                    "runtime",
+                    "list",
+                    "--name",
+                    CREATED_RUNTIME_NAME,
+                    "--since",
+                    "30m",
+                    "--json",
+                  ],
+                  projectDir,
+                ),
+              );
+              const trace = listed.traces.find((t) => Number(t.spanCount ?? 0) > 1);
+              if (!trace) throw new Error(`no trace with spans yet: ${JSON.stringify(listed)}`);
+              return trace.traceId;
+            },
+            10 * 60 * 1000,
+            30 * 1000,
+          );
+          const output = join(projectDir, "trace.json");
+          parseResult(
+            JsonObjectSchema,
+            await cli.run(
+              [
+                "traces",
+                "runtime",
+                "get",
+                traceId,
+                "--name",
+                CREATED_RUNTIME_NAME,
+                "--since",
+                "30m",
+                "--output",
+                output,
+                "--json",
+              ],
+              projectDir,
+            ),
+          );
+          const spans = (
+            JSON.parse(await readFile(output, "utf8")) as { "@message"?: unknown }[]
+          ).map((record) => JSON.stringify(record["@message"] ?? record));
+          expect(spans.length).toBeGreaterThan(1);
+          expect(spans.some((span) => span.includes(service))).toBe(true);
+          expect(spans.some((span) => span.includes("strands.box"))).toBe(true);
         });
       },
     );
