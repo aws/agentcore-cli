@@ -206,3 +206,43 @@ describe("project add payment-connector", () => {
     );
   });
 });
+
+test("adds AWS Billing without a credential", async () => {
+  const projectRoot = await inProject();
+  await addManager();
+  await run([
+    "add",
+    "payment-connector",
+    "--manager",
+    "payments",
+    "--name",
+    "billing",
+    "--aws-billing",
+  ]);
+  const spec = await projectSpec(projectRoot);
+  expect(spec.credentials).toEqual([]);
+  expect(spec.payments[0].connectors).toEqual([{ name: "billing", provider: "AwsBilling" }]);
+});
+
+test.each([{ flags: ["--quick-create"] }, { flags: ["--credential", "existing"] }])(
+  "rejects billing with another selector: %j",
+  async ({ flags }) => {
+    const projectRoot = await inProject();
+    await addManager();
+    await expectError(
+      run([
+        "add",
+        "payment-connector",
+        "--manager",
+        "payments",
+        "--name",
+        "billing",
+        "--aws-billing",
+        ...flags,
+      ]),
+      "specify exactly one",
+      InputValidationError,
+    );
+    expect((await projectSpec(projectRoot)).payments[0].connectors).toEqual([]);
+  },
+);

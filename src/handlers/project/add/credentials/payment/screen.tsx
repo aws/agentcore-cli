@@ -15,7 +15,7 @@ import {
   type TextInputSpec,
 } from "../../../../../components/wizard";
 import { CredentialNameSchema } from "../../../../../projectSchemas/credential";
-import type { PaymentProvider } from "../../../../../projectSchemas/payment";
+import type { LegacyPaymentProvider } from "../../../../../projectSchemas/payment";
 import { ProjectKey } from "../../../../../router";
 import type { ScreenProps } from "../../../../types";
 import { ProjectGate, projectQueryKey } from "../../../ProjectGate";
@@ -30,7 +30,7 @@ const BREADCRUMB = ["agentcore", "add", "credentials", "payment"];
 const DESCRIPTION = "add a payment credential provider to the current project";
 const CREDENTIALS_MENU = "/agentcore/add/credentials";
 
-const PROVIDER_CHOICES: Choice<PaymentProvider>[] = [
+const PROVIDER_CHOICES: Choice<LegacyPaymentProvider>[] = [
   {
     value: "CoinbaseCDP",
     label: "CoinbaseCDP",
@@ -56,7 +56,7 @@ const AuthorizationIdSchema = identifierSchema("authorizationId");
 
 type PaymentFormValues = {
   name: string;
-  provider: PaymentProvider;
+  provider: LegacyPaymentProvider;
   apiKeyId: string;
   apiKeySecretFile: string;
   walletSecretFile: string;

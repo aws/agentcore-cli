@@ -11,6 +11,20 @@ import type {
   GetPaymentInstrumentResponse,
   GetPaymentInstrumentBalanceRequest,
   GetPaymentInstrumentBalanceResponse,
+  CreatePaymentIntentRequest,
+  CreatePaymentIntentResponse,
+  CreateBuyerApprovalUrlRequest,
+  CreateBuyerApprovalUrlResponse,
+  InitiatePaymentIntentRequest,
+  InitiatePaymentIntentResponse,
+  AuthorizePaymentIntentRequest,
+  AuthorizePaymentIntentResponse,
+  CapturePaymentIntentRequest,
+  CapturePaymentIntentResponse,
+  CancelPaymentIntentRequest,
+  CancelPaymentIntentResponse,
+  GetPaymentIntentRequest,
+  GetPaymentIntentResponse,
   GetPaymentSessionRequest,
   GetPaymentSessionResponse,
   ListPaymentInstrumentsRequest,
@@ -21,6 +35,17 @@ import type {
 import type { CoreOptions } from "../../core/types";
 
 type WithPaymentManagerId<T> = Omit<T, "paymentManagerArn"> & { managerId: string };
+
+type IntentInput<T> = Omit<WithPaymentManagerId<T>, "userId"> & { userId: string };
+export type GetPaymentIntentInput = IntentInput<GetPaymentIntentRequest>;
+export type CreatePaymentIntentInput = IntentInput<CreatePaymentIntentRequest>;
+export type CreateBuyerApprovalUrlInput = IntentInput<CreateBuyerApprovalUrlRequest>;
+export type InitiatePaymentIntentInput = IntentInput<InitiatePaymentIntentRequest>;
+export type AuthorizePaymentIntentInput = IntentInput<AuthorizePaymentIntentRequest>;
+export type CapturePaymentIntentInput = IntentInput<CapturePaymentIntentRequest> & {
+  clientToken: string;
+};
+export type CancelPaymentIntentInput = IntentInput<CancelPaymentIntentRequest>;
 
 export type GetPaymentSessionInput = WithPaymentManagerId<GetPaymentSessionRequest>;
 export type ListPaymentSessionsInput = WithPaymentManagerId<ListPaymentSessionsRequest>;
@@ -51,6 +76,36 @@ export interface CorePaymentClient {
     request: RotatePaymentConnectorCredentialsRequest,
     options: CoreOptions,
   ): Promise<RotatePaymentConnectorCredentialsResponse>;
+
+  createPaymentIntent(
+    request: CreatePaymentIntentInput,
+    options: CoreOptions,
+  ): Promise<CreatePaymentIntentResponse>;
+  createBuyerApprovalUrl(
+    request: CreateBuyerApprovalUrlInput,
+    options: CoreOptions,
+  ): Promise<CreateBuyerApprovalUrlResponse>;
+  initiatePaymentIntent(
+    request: InitiatePaymentIntentInput,
+    options: CoreOptions,
+  ): Promise<InitiatePaymentIntentResponse>;
+  authorizePaymentIntent(
+    request: AuthorizePaymentIntentInput,
+    options: CoreOptions,
+  ): Promise<AuthorizePaymentIntentResponse>;
+  capturePaymentIntent(
+    request: CapturePaymentIntentInput,
+    options: CoreOptions,
+  ): Promise<CapturePaymentIntentResponse>;
+  cancelPaymentIntent(
+    request: CancelPaymentIntentInput,
+    options: CoreOptions,
+  ): Promise<CancelPaymentIntentResponse>;
+
+  getPaymentIntent(
+    request: GetPaymentIntentInput,
+    options: CoreOptions,
+  ): Promise<GetPaymentIntentResponse>;
 
   // Core resolves the selected manager ID to the ARN required by the data plane.
   getPaymentSession(

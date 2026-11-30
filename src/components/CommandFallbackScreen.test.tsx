@@ -5,12 +5,17 @@ import {
   cleanupScreens,
   compiledRootCommand,
   inProjectContext,
+  initProject,
   menuEntries,
   renderScreen,
   waitForText,
 } from "../testing";
 
 afterEach(cleanupScreens);
+const projectCleanups: Array<() => Promise<void>> = [];
+afterEach(async () => {
+  await Promise.all(projectCleanups.splice(0).map((cleanup) => cleanup()));
+});
 
 function menusWithCliOnlyChildren(command: Command, path: string[] = []): [string[], string[]][] {
   const here = [...path, command.name()];
@@ -30,7 +35,27 @@ test.each(
     ([path, hidden]) => [path.join(" "), path, hidden] as const,
   ),
 )("%s hides CLI-only children", async (_label, path, hidden) => {
+  if (path.join("/") === "agentcore/add/credentials/payment") {
+    const project = await initProject({
+      name: "WizardProject",
+      flags: ["--template", "agent-python-minimal"],
+    });
+    projectCleanups.push(project.cleanup);
+  }
   const screen = renderScreen("/" + path.join("/"), { withContext: inProjectContext });
+  if (path.join("/") === "agentcore/add/credentials/payment") {
+    // The compatibility group keeps its original wizard rather than adding a menu.
+    await waitForText(screen.lastFrame, "what should this credential provider be called?");
+    await screen.write("menu-check");
+    await screen.press("return");
+    await waitForText(screen.lastFrame, "which payment provider?");
+    const picker = screen.lastFrame()!.split("which payment provider?")[1]!;
+    const choices = [...picker.matchAll(/[●○]\s+(\S+)/g)].map((match) => match[1]);
+    expect(choices).toEqual(["CoinbaseCDP", "StripePrivy"]);
+    for (const name of hidden) expect(screen.lastFrame()).not.toContain(name);
+    screen.unmount();
+    return;
+  }
   await waitForText(screen.lastFrame, "type to choose a command");
   const entries = menuEntries(screen.lastFrame()!);
   const visible = [...entries.screens, ...entries.cliOnly];

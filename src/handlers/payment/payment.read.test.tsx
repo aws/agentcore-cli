@@ -63,6 +63,15 @@ test("registers the payment command tree without TUI leaves", () => {
     connector: ["get", "list", "rotate-credentials"],
     session: ["get", "list"],
     instrument: ["get", "list", "balance"],
+    intent: [
+      "create",
+      "get",
+      "create-buyer-approval-url",
+      "initiate",
+      "authorize",
+      "capture",
+      "cancel",
+    ],
   });
   for (const resource of payment.commands) {
     for (const command of resource.commands) expect(isTuiCommandSupported(command)).toBe(false);
@@ -260,4 +269,75 @@ test.each([
   await expect(run([...args])).rejects.toBe(error);
   expect(send).toHaveBeenCalledTimes(1);
   expect(io.stdout()).toBe("");
+});
+
+test("intent get preserves the complete nested result and buyer identity", async () => {
+  const response = {
+    paymentIntent: {
+      paymentIntentId: "intent-test",
+      status: "INITIATED",
+      version: 3,
+      buyerApprovalStatus: "BUYER_APPROVAL_CONFIRMED",
+      checkoutDetails: { totalAmount: { value: "10.01", currency: "EUR" } },
+      captures: [{ status: "CAPTURE_PENDING", captureAmount: { value: "5.01", currency: "EUR" } }],
+    },
+  };
+  const send = mock(async (_command: { input: unknown }) => response);
+  const { run, io } = setup("intent", { createDataClient: () => ({ send }) as never });
+  await run([
+    "intent",
+    "get",
+    ...scope,
+    "--intent-id",
+    "intent-test",
+    "--agent-name",
+    "shopping-agent",
+    "--json",
+  ]);
+  expect(send.mock.calls[0]![0].input).toEqual({
+    paymentManagerArn: MANAGER_ARN,
+    paymentIntentId: "intent-test",
+    userId: "agentcore-cli-e2e",
+    agentName: "shopping-agent",
+  });
+  expect(JSON.parse(io.stdout())).toEqual(response);
+});
+
+test("intent get requires buyer identity before reaching AWS", async () => {
+  const send = mock(async () => ({}));
+  const { run } = setup("intent", { createControlClient: () => ({ send }) as never });
+  await expect(
+    run(["intent", "get", "--manager-id", MANAGER_ID, "--intent-id", "intent-test", "--json"]),
+  ).rejects.toThrow("user-id");
+  expect(send).not.toHaveBeenCalled();
+});
+
+test("intent get rejects blank buyer identity before reaching AWS", async () => {
+  const send = mock(async () => ({}));
+  const { run } = setup("intent", { createControlClient: () => ({ send }) as never });
+  await expect(
+    run([
+      "intent",
+      "get",
+      "--manager-id",
+      MANAGER_ID,
+      "--intent-id",
+      "intent-test",
+      "--user-id",
+      "   ",
+      "--json",
+    ]),
+  ).rejects.toThrow();
+  expect(send).not.toHaveBeenCalled();
+});
+
+test("intent get leaves agent telemetry unset when omitted", async () => {
+  const send = mock(async (_command: { input: unknown }) => ({ paymentIntent: {} }));
+  const { run } = setup("intent", { createDataClient: () => ({ send }) as never });
+  await run(["intent", "get", ...scope, "--intent-id", "intent-test", "--json"]);
+  expect(send.mock.calls[0]![0].input).toEqual({
+    paymentManagerArn: MANAGER_ARN,
+    paymentIntentId: "intent-test",
+    userId: "agentcore-cli-e2e",
+  });
 });

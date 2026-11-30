@@ -385,7 +385,9 @@ describe("project add credentials payment dispatch", () => {
   ])("%s stays headless", async (_label, io, args) => {
     await inProject();
 
-    expectMissingName(await routeError(io(), args));
+    const error = await routeError(io(), args);
+    if (args.includes("--provider")) expectMissingName(error);
+    else expect((error as Error).message).toContain("Choose a payment provider subcommand");
   });
 
   test("flag-driven add still runs headless in a TTY session", async () => {

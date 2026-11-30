@@ -4,16 +4,23 @@ import semver from "semver";
 import { ProjectStateError } from "../../../../errors";
 import { ProcessFailedError, runProcess, type ProcessRunner } from "../../../../io";
 import type { WorkloadBuilds } from "../../../../handlers/project/types";
+import type { ProjectSpec } from "../../../../projectSchemas/project";
 
 export const MINIMUM_COMPATIBLE_CDK_VERSION = "1.0.0";
 
 /** CDK package features a project can depend on beyond the minimum version. */
-export type CdkFeature = "ContainerLocal" | "Runtime containerUri";
+export type CdkFeature =
+  | "ContainerLocal"
+  | "Runtime containerUri"
+  | "merchant payment credentials (Stripe, PayPal, Amazon Pay)"
+  | "AwsBilling payment connectors";
 
 /** The first @aws/agentcore-cdk release with each feature. */
 export const CDK_FEATURE_RELEASES: Record<CdkFeature, string> = {
   ContainerLocal: "1.2.0",
   "Runtime containerUri": "1.3.0",
+  "merchant payment credentials (Stripe, PayPal, Amazon Pay)": "1.4.0",
+  "AwsBilling payment connectors": "1.4.0",
 };
 
 // Runs in Node, like the CDK app: a standalone CLI binary cannot reliably resolve
@@ -62,6 +69,14 @@ function probe() {
       });
       return Boolean(parsed?.success && parsed.data.containerUri === containerUri);
     },
+    "merchant payment credentials (Stripe, PayPal, Amazon Pay)": () =>
+      ["Stripe", "PayPal", "AmazonPay"].every(
+        (provider) => cdk.PaymentProviderSchema?.safeParse(provider).success,
+      ),
+    "AwsBilling payment connectors": () =>
+      Boolean(
+        cdk.PaymentConnectorSchema?.safeParse({ name: "probe", provider: "AwsBilling" }).success,
+      ),
   };
   return {
     missing: wanted.filter((feature) => {
@@ -76,15 +91,31 @@ function probe() {
 process.stdout.write("\\n${PROBE_RESULT_PREFIX}" + JSON.stringify(probe()) + "\\n");
 `;
 
-/** The CDK features a project's workloads use. A Harness containerUri predates both. */
-export function cdkFeaturesFor(builds: WorkloadBuilds): CdkFeature[] {
+/** The CDK features a project uses. A Harness containerUri predates all of them. */
+export function cdkFeaturesFor(
+  builds: WorkloadBuilds,
+  spec?: Pick<ProjectSpec, "credentials" | "payments">,
+): CdkFeature[] {
   const entries = Object.entries(builds);
+  const merchantProviders = new Set(["Stripe", "PayPal", "AmazonPay"]);
   return [
     ...(entries.some(([, build]) => build === "ContainerLocal")
       ? (["ContainerLocal"] as const)
       : []),
     ...(entries.some(([key, build]) => key.startsWith("runtime/") && build === "ContainerUri")
       ? (["Runtime containerUri"] as const)
+      : []),
+    ...(spec?.credentials.some(
+      (credential) =>
+        credential.authorizerType === "PaymentCredentialProvider" &&
+        merchantProviders.has(credential.provider),
+    )
+      ? (["merchant payment credentials (Stripe, PayPal, Amazon Pay)"] as const)
+      : []),
+    ...(spec?.payments?.some((manager) =>
+      manager.connectors.some((connector) => connector.provider === "AwsBilling"),
+    )
+      ? (["AwsBilling payment connectors"] as const)
       : []),
   ];
 }

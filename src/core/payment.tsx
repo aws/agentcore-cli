@@ -1,3 +1,4 @@
+import { ServiceException } from "@smithy/core/client";
 import {
   GetPaymentConnectorCommand,
   GetPaymentManagerCommand,
@@ -14,6 +15,20 @@ import {
 import {
   GetPaymentInstrumentBalanceCommand,
   GetPaymentInstrumentCommand,
+  CreatePaymentIntentCommand,
+  type CreatePaymentIntentResponse,
+  CreateBuyerApprovalUrlCommand,
+  type CreateBuyerApprovalUrlResponse,
+  InitiatePaymentIntentCommand,
+  type InitiatePaymentIntentResponse,
+  AuthorizePaymentIntentCommand,
+  type AuthorizePaymentIntentResponse,
+  CapturePaymentIntentCommand,
+  type CapturePaymentIntentResponse,
+  CancelPaymentIntentCommand,
+  type CancelPaymentIntentResponse,
+  GetPaymentIntentCommand,
+  type GetPaymentIntentResponse,
   GetPaymentSessionCommand,
   ListPaymentInstrumentsCommand,
   ListPaymentSessionsCommand,
@@ -24,9 +39,21 @@ import {
   type ListPaymentInstrumentsResponse,
   type ListPaymentSessionsResponse,
 } from "@aws-sdk/client-bedrock-agentcore";
-import { InputValidationError, MalformedServiceResponseError } from "../errors";
+import {
+  AgentCoreCLIError,
+  ERROR_SOURCE,
+  InputValidationError,
+  MalformedServiceResponseError,
+} from "../errors";
 import type {
   CorePaymentClient,
+  CreatePaymentIntentInput,
+  CreateBuyerApprovalUrlInput,
+  InitiatePaymentIntentInput,
+  AuthorizePaymentIntentInput,
+  CapturePaymentIntentInput,
+  CancelPaymentIntentInput,
+  GetPaymentIntentInput,
   GetPaymentSessionInput,
   ListPaymentSessionsInput,
   GetPaymentInstrumentInput,
@@ -99,6 +126,106 @@ export class PaymentClient implements CorePaymentClient {
 
   // ─── payment sessions (data plane) ──────────────────────────────────────────
 
+  async createPaymentIntent(
+    input: CreatePaymentIntentInput,
+    options: CoreOptions,
+  ): Promise<CreatePaymentIntentResponse> {
+    if (!input.userId?.trim())
+      throw new InputValidationError("Payment intent requires a nonempty buyer user ID");
+    const { managerId, ...request } = input;
+    return this.withPaymentManagerArn(managerId, options, (data, paymentManagerArn) =>
+      this.safeIntentCall("CreatePaymentIntent", () =>
+        data.send(new CreatePaymentIntentCommand({ paymentManagerArn, ...request })),
+      ),
+    );
+  }
+
+  async createBuyerApprovalUrl(
+    input: CreateBuyerApprovalUrlInput,
+    options: CoreOptions,
+  ): Promise<CreateBuyerApprovalUrlResponse> {
+    if (!input.userId?.trim())
+      throw new InputValidationError("Payment intent requires a nonempty buyer user ID");
+    const { managerId, ...request } = input;
+    return this.withPaymentManagerArn(managerId, options, (data, paymentManagerArn) =>
+      this.safeIntentCall("CreateBuyerApprovalUrl", () =>
+        data.send(new CreateBuyerApprovalUrlCommand({ paymentManagerArn, ...request })),
+      ),
+    );
+  }
+
+  async initiatePaymentIntent(
+    input: InitiatePaymentIntentInput,
+    options: CoreOptions,
+  ): Promise<InitiatePaymentIntentResponse> {
+    if (!input.userId?.trim())
+      throw new InputValidationError("Payment intent requires a nonempty buyer user ID");
+    const { managerId, ...request } = input;
+    return this.withPaymentManagerArn(managerId, options, (data, paymentManagerArn) =>
+      this.safeIntentCall("InitiatePaymentIntent", () =>
+        data.send(new InitiatePaymentIntentCommand({ paymentManagerArn, ...request })),
+      ),
+    );
+  }
+
+  async authorizePaymentIntent(
+    input: AuthorizePaymentIntentInput,
+    options: CoreOptions,
+  ): Promise<AuthorizePaymentIntentResponse> {
+    if (!input.userId?.trim())
+      throw new InputValidationError("Payment intent requires a nonempty buyer user ID");
+    const { managerId, ...request } = input;
+    return this.withPaymentManagerArn(managerId, options, (data, paymentManagerArn) =>
+      this.safeIntentCall("AuthorizePaymentIntent", () =>
+        data.send(new AuthorizePaymentIntentCommand({ paymentManagerArn, ...request })),
+      ),
+    );
+  }
+
+  async capturePaymentIntent(
+    input: CapturePaymentIntentInput,
+    options: CoreOptions,
+  ): Promise<CapturePaymentIntentResponse> {
+    if (!input.userId?.trim())
+      throw new InputValidationError("Payment intent requires a nonempty buyer user ID");
+    if (!input.clientToken?.trim())
+      throw new InputValidationError("Capture requires a nonempty caller-owned client token");
+    const { managerId, ...request } = input;
+    return this.withPaymentManagerArn(managerId, options, (data, paymentManagerArn) =>
+      this.safeIntentCall("CapturePaymentIntent", () =>
+        data.send(new CapturePaymentIntentCommand({ paymentManagerArn, ...request })),
+      ),
+    );
+  }
+
+  async cancelPaymentIntent(
+    input: CancelPaymentIntentInput,
+    options: CoreOptions,
+  ): Promise<CancelPaymentIntentResponse> {
+    if (!input.userId?.trim())
+      throw new InputValidationError("Payment intent requires a nonempty buyer user ID");
+    const { managerId, ...request } = input;
+    return this.withPaymentManagerArn(managerId, options, (data, paymentManagerArn) =>
+      this.safeIntentCall("CancelPaymentIntent", () =>
+        data.send(new CancelPaymentIntentCommand({ paymentManagerArn, ...request })),
+      ),
+    );
+  }
+
+  async getPaymentIntent(
+    input: GetPaymentIntentInput,
+    options: CoreOptions,
+  ): Promise<GetPaymentIntentResponse> {
+    if (!input.userId?.trim())
+      throw new InputValidationError("Payment intent requires a nonempty buyer user ID");
+    const { managerId, ...request } = input;
+    return this.withPaymentManagerArn(managerId, options, (data, paymentManagerArn) =>
+      this.safeIntentCall("GetPaymentIntent", () =>
+        data.send(new GetPaymentIntentCommand({ paymentManagerArn, ...request })),
+      ),
+    );
+  }
+
   async getPaymentSession(
     input: GetPaymentSessionInput,
     options: CoreOptions,
@@ -152,6 +279,39 @@ export class PaymentClient implements CorePaymentClient {
   }
 
   // ─── helpers ────────────────────────────────────────────────────────────────
+
+  private async safeIntentCall<T>(operation: string, send: () => Promise<T>): Promise<T> {
+    try {
+      return await send();
+    } catch (error) {
+      // PSP/API error messages can echo checkout details or callback secrets.
+      const service = ServiceException.isInstance(error) ? error : undefined;
+      const code =
+        service && /^[A-Za-z][A-Za-z0-9]{0,127}$/.test(service.name)
+          ? service.name
+          : "PaymentIntentError";
+      const requestId = service?.$metadata.requestId;
+      const safeRequestId =
+        requestId && /^[A-Za-z0-9-]{1,128}$/.test(requestId) ? requestId : undefined;
+      const httpStatusCode = service?.$metadata.httpStatusCode;
+      throw new AgentCoreCLIError(
+        `${operation} failed (${code})${safeRequestId ? `; request ID ${safeRequestId}` : ""}`,
+        {
+          name: code,
+          source:
+            httpStatusCode !== undefined && httpStatusCode >= 400 && httpStatusCode < 500
+              ? ERROR_SOURCE.USER
+              : ERROR_SOURCE.SERVICE,
+          meta: {
+            operation,
+            code,
+            ...(safeRequestId && { requestId: safeRequestId }),
+            ...(httpStatusCode !== undefined && { httpStatusCode }),
+          },
+        },
+      );
+    }
+  }
 
   private async withPaymentManagerArn<T>(
     managerId: string,

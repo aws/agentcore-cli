@@ -1118,3 +1118,102 @@ test("a command without grouped flags leaves the generated help in Options", asy
   expect(out).not.toContain("Other options:");
   expect(out).toContain("-h, --help");
 });
+
+test("defaultLeaf flags are local to the compatibility action, including before a child", async () => {
+  const log: string[] = [];
+  const fallback = createHandler({
+    name: "group",
+    description: "",
+    flags: [flag("name", "", z.string())],
+    handle: async (_ctx, flags) => {
+      log.push(flags.name);
+    },
+  });
+  const group = new Router("group").defaultLeaf(fallback).handler(
+    createHandler({
+      name: "child",
+      description: "",
+      flags: [flag("name", "", z.string())],
+      handle: async (_ctx, flags) => {
+        log.push(flags.name);
+      },
+    }),
+  );
+  const root = new Router("app").use(record(log, "middleware")).handler(group);
+  await root.route(["node", "app", "group", "--name", "legacy"]);
+  expect(log).toEqual(["middleware", "legacy"]);
+  log.length = 0;
+  await root.route(["node", "app", "group", "child", "--name", "typed"]);
+  expect(log).toEqual(["middleware", "typed"]);
+  log.length = 0;
+  await expect(
+    root.route(["node", "app", "group", "--name", "parent", "child", "--name", "child"]),
+  ).rejects.toThrow("cannot be combined");
+  expect(log).toEqual([]);
+});
+
+test("defaultLeaf executes even before subcommands are registered", async () => {
+  let ran = false;
+  await new Router("app")
+    .defaultLeaf(
+      leaf("fallback", () => {
+        ran = true;
+      }),
+    )
+    .route(["node", "app"]);
+  expect(ran).toBe(true);
+});
+
+test.each(
+  [
+    ["--region", "r", "payment", "stripe", "--name", "n"],
+    ["payment", "stripe", "--name", "n", "--region", "r"],
+    ["payment", "--region", "r", "stripe", "--name", "n"],
+  ].map((args) => ({ args })),
+)("defaultLeaf preserves legitimate globals at every position: $args", async ({ args }) => {
+  const region = globalFlag("region", "", z.string());
+  let result: unknown;
+  const group = new Router("payment")
+    .defaultLeaf(
+      createHandler({
+        name: "payment",
+        description: "",
+        flags: [flag("name", "", z.string())],
+        handle: async () => {
+          throw new Error("unexpected legacy dispatch");
+        },
+      }),
+    )
+    .handler(
+      createHandler({
+        name: "stripe",
+        description: "",
+        flags: [flag("name", "", z.string())],
+        handle: async (ctx, flags) => {
+          result = { name: flags.name, region: ctx.value(region) };
+        },
+      }),
+    );
+  await new Router("app")
+    .groupFlags(region)
+    .handler(group)
+    .route(["node", "app", ...args]);
+  expect(result).toEqual({ name: "n", region: "r" });
+});
+
+test("defaultLeaf compatibility command has no menu or screen of its own", () => {
+  const fallback = createHandler({
+    name: "group",
+    description: "",
+    flags: [flag("name", "", z.string())],
+    handle: async () => {},
+  });
+  const group = compile(
+    new Router("group").defaultLeaf(fallback).handler(leaf("child", () => {})),
+    ValueContext.EmptyContext(),
+  );
+  const internal = group.commands.find((command) => command.name() === "__compatibility")!;
+  expect(isTuiCommandSupported(group)).toBe(true);
+  expect(isTuiCommandSupported(internal)).toBe(false);
+  expect(group.helpInformation()).not.toContain("__compatibility");
+});
