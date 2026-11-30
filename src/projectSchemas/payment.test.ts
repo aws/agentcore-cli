@@ -125,3 +125,26 @@ describe("payment manager custom validation", () => {
     ).toBe(true);
   });
 });
+
+describe("AWS Billing connector schema", () => {
+  it("accepts billing without a credential in implicit or explicit manual mode", () => {
+    const connector = { name: "billing", provider: "AwsBilling" } as const;
+    expect(PaymentConnectorSchema.parse(connector)).toEqual(connector);
+    expect(PaymentConnectorSchema.parse({ ...connector, provisionMode: "MANUAL" })).toEqual({
+      ...connector,
+      provisionMode: "MANUAL",
+    });
+  });
+
+  it.each([
+    { credentialName: "merchant-secret" },
+    { provisionMode: "QUICK_CREATE" },
+    { awsBillingIamRoleArn: "arn:aws:iam::123456789012:role/unexpected" },
+    { roleArn: "arn:aws:iam::123456789012:role/unexpected" },
+  ])("rejects billing credential, quick-create or role input %j", (extra) => {
+    expect(
+      PaymentConnectorSchema.safeParse({ name: "billing", provider: "AwsBilling", ...extra })
+        .success,
+    ).toBe(false);
+  });
+});

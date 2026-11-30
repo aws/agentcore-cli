@@ -236,7 +236,8 @@ export const ProjectSpecSchema = z
       }
 
       for (const [connectorIndex, connector] of payment.connectors.entries()) {
-        if (connector.provisionMode === "QUICK_CREATE") continue;
+        if (connector.provisionMode === "QUICK_CREATE" || connector.provider === "AwsBilling")
+          continue;
 
         const credential = spec.credentials.find((c) => c.name === connector.credentialName);
         if (!credential) {

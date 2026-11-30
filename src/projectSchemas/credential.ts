@@ -1,5 +1,5 @@
 import z from "zod";
-import { PaymentProviderSchema } from "./payment";
+import { LegacyPaymentProviderSchema, type PaymentProvider } from "./payment";
 // Max length and character set are the Identity service's own limits. The min
 // is temporarily raised above 1 so `add` never produces a name that the pinned
 // @aws/agentcore-cdk rejects at `build`; drop it back to 1 once a release that
@@ -101,11 +101,53 @@ export const OAuthCredentialSchema = z
     }
   });
 export type OAuthCredential = z.infer<typeof OAuthCredentialSchema>;
-export const PaymentCredentialSchema = z.object({
+const paymentCredentialBase = {
   authorizerType: z.literal("PaymentCredentialProvider"),
   name: CredentialNameSchema,
-  provider: PaymentProviderSchema,
-});
+};
+export const PaymentCredentialSchema = z.discriminatedUnion("provider", [
+  z.object({ ...paymentCredentialBase, provider: LegacyPaymentProviderSchema }),
+  z
+    .object({
+      ...paymentCredentialBase,
+      provider: z.literal("Stripe"),
+      secretRef: SecretReferenceSchema.optional(),
+    })
+    .strict(),
+  z
+    .object({
+      ...paymentCredentialBase,
+      provider: z.literal("PayPal"),
+      secretRef: SecretReferenceSchema.optional(),
+    })
+    .strict(),
+  z
+    .object({
+      ...paymentCredentialBase,
+      provider: z.literal("AmazonPay"),
+      secretRef: SecretReferenceSchema.optional(),
+    })
+    .strict(),
+]);
+
+export const PAYMENT_CREDENTIAL_FIELDS = {
+  CoinbaseCDP: ["_API_KEY_ID", "_API_KEY_SECRET", "_WALLET_SECRET"],
+  StripePrivy: ["_APP_ID", "_APP_SECRET", "_AUTHORIZATION_PRIVATE_KEY", "_AUTHORIZATION_ID"],
+  Stripe: ["_RESTRICTED_KEY", "_PUBLISHABLE_KEY"],
+  PayPal: ["_CLIENT_ID", "_CLIENT_SECRET", "_ENVIRONMENT"],
+  AmazonPay: [
+    "_MERCHANT_ID",
+    "_STORE_ID",
+    "_AUTHORIZATION_TOKEN",
+    "_ENVIRONMENT",
+    "_AMAZON_PAY_REGION",
+  ],
+} as const satisfies Record<PaymentProvider, readonly string[]>;
+export const PAYMENT_EXTERNAL_SECRET_FIELD = {
+  Stripe: "_RESTRICTED_KEY",
+  PayPal: "_CLIENT_SECRET",
+  AmazonPay: "_AUTHORIZATION_TOKEN",
+} as const;
 export type PaymentCredential = z.infer<typeof PaymentCredentialSchema>;
 export const CredentialSchema = z.discriminatedUnion("authorizerType", [
   ApiKeyCredentialSchema,
@@ -139,6 +181,8 @@ export const CREDENTIAL_SECRET_SUFFIXES = [
   "_APP_SECRET",
   "_WALLET_SECRET",
   "_AUTHORIZATION_PRIVATE_KEY",
+  "_RESTRICTED_KEY",
+  "_AUTHORIZATION_TOKEN",
 ] as const;
 
 export const CREDENTIAL_REFERENCE_SUFFIXES = [
@@ -146,6 +190,11 @@ export const CREDENTIAL_REFERENCE_SUFFIXES = [
   "_API_KEY_ID",
   "_APP_ID",
   "_AUTHORIZATION_ID",
+  "_PUBLISHABLE_KEY",
+  "_MERCHANT_ID",
+  "_STORE_ID",
+  "_ENVIRONMENT",
+  "_AMAZON_PAY_REGION",
   "_NAME",
 ] as const;
 
@@ -180,10 +229,13 @@ export function credentialEnvironmentVariableNames(credential: Credential): stri
         ? []
         : [credentialEnvVarName(credential.name, "_CLIENT_SECRET")];
     case "PaymentCredentialProvider": {
-      const suffixes =
-        credential.provider === "CoinbaseCDP"
-          ? ["_API_KEY_ID", "_API_KEY_SECRET", "_WALLET_SECRET"]
-          : ["_APP_ID", "_APP_SECRET", "_AUTHORIZATION_PRIVATE_KEY", "_AUTHORIZATION_ID"];
+      const externalField =
+        "secretRef" in credential && credential.secretRef
+          ? PAYMENT_EXTERNAL_SECRET_FIELD[credential.provider]
+          : undefined;
+      const suffixes = PAYMENT_CREDENTIAL_FIELDS[credential.provider].filter(
+        (suffix) => suffix !== externalField,
+      );
       return suffixes.map((suffix) => credentialEnvVarName(credential.name, suffix));
     }
   }

@@ -408,3 +408,34 @@ describe("project custom validation", () => {
     }
   });
 });
+
+test("AWS Billing skips credentials while other connectors still validate their references", () => {
+  const billing = { name: "billing", provider: "AwsBilling" } as const;
+  const result = ProjectSpecSchema.parse({
+    ...minimalProject,
+    payments: [{ name: "payments", connectors: [billing] }],
+  });
+  expect(result.credentials).toEqual([]);
+  expect(result.payments?.[0]?.connectors).toEqual([billing]);
+
+  const mixed = ProjectSpecSchema.safeParse({
+    ...minimalProject,
+    payments: [
+      {
+        name: "payments",
+        connectors: [
+          billing,
+          { name: "wallet", provider: "CoinbaseCDP", credentialName: "missing" },
+        ],
+      },
+    ],
+  });
+  expect(mixed.success).toBe(false);
+  if (!mixed.success) {
+    expect(mixed.error.issues).toContainEqual(
+      expect.objectContaining({
+        path: ["payments", 0, "connectors", 1, "credentialName"],
+      }),
+    );
+  }
+});

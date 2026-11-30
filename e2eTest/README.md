@@ -41,3 +41,11 @@ These tests skip when their image variables are absent. They add each Runtime wi
 invoke, digest pinning, a named endpoint, an image update that keeps the Runtime ID, the absence
 of build resources, and stack teardown. They never create or publish the image fixtures. Their
 projects use the standard e2e prefix, so the setup sweep removes stacks left by an interrupted run.
+
+## Read-only payment acceptance
+
+See [payment inputs](../docs/payments.md#dependency-and-acceptance-gates) for required sandbox
+intent IDs and buyer identities. Run `bunx vitest run --config vitest.payment-e2e.config.ts`.
+This dedicated configuration does not load the deployment suite's stale-stack cleanup hook.
+The top-level e2e configuration excludes these payment tests because it does not provide their
+required fixture inputs.
