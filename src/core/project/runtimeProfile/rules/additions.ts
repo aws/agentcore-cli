@@ -18,7 +18,7 @@
  * | `plugins` | the user's plugins, then @box/aws-secrets-manager when a carried target has a key |
  * | `[telemetry.agentcore]` | added when no target is `cloudwatch_logs`: the runtime's own log group and log stream |
  * | `[telemetry.agentcore_traces]` | added with OTEL on when no target is `cloudwatch_traces`: X-Ray in the Runtime's region, to the runtime's own log group and spans stream when the box takes them |
- * | `[telemetry.agentcore_metrics]` | added with OTEL on when no target sends to the CloudWatch metrics endpoint: the agent's own metrics, over OTLP, to that endpoint in the Runtime's region |
+ * | `[telemetry.agentcore_metrics]` | added with OTEL on when no target with a key sends to the CloudWatch metrics endpoint: the agent's own metrics, over OTLP, to that endpoint in the Runtime's region; a warning for each target of that endpoint with no key |
  * | `[egress.agentcore]` | added when the project has a Memory and no route of the profile has the AgentCore host: that host, which box signs with a bare `aws://` and sends to directly, not through the Box gateway |
  * | a route to the AgentCore host | with a Memory in the project, it goes to the host directly, signed with a bare `aws://`, with its name and other keys |
  *
@@ -141,7 +141,7 @@ export function runtimeTracesTarget(boxVersion?: string): TomlTable {
 
 /**
  * The CloudWatch metrics target of a Runtime profile with OTEL on ({@link otelOn}) that has no
- * target that sends to the CloudWatch metrics endpoint: the agent's own metrics, over OTLP, to the
+ * target with a key that sends to the CloudWatch metrics endpoint: the agent's own metrics, over OTLP, to the
  * metrics endpoint of the Runtime's region, signed with the execution role. Box sends each batch to
  * `/v1/metrics` of the destination, so the destination names only the host. `region`, the region
  * that build builds for, gives the DNS suffix of its partition.
@@ -888,8 +888,9 @@ function onAllAddresses(entry: unknown): unknown {
  * runtime turn observability off ({@link OBSERVABILITY_OFF_ENV}). With OTEL on and no
  * `cloudwatch_traces` target, {@link DEFAULT_TRACES_TARGET} comes next, as `agentcore_traces`, or
  * as `agentcore_traces_default` when a target has that name ({@link otelOn}). With OTEL on and no
- * target that sends to the CloudWatch metrics endpoint, {@link runtimeMetricsTarget} comes last, as
- * `agentcore_metrics`, or as `agentcore_metrics_default` when a target has that name.
+ * target with a key that sends to the CloudWatch metrics endpoint, {@link runtimeMetricsTarget}
+ * comes last, as `agentcore_metrics`, or as `agentcore_metrics_default` when a target has that
+ * name, with a warning for each target of that endpoint that has no key.
  */
 function runtimeTelemetry(
   telemetry: unknown,
@@ -964,11 +965,26 @@ function runtimeTelemetry(
       : "agentcore_traces";
     result[name] = runtimeTracesTarget(context.boxVersion);
   }
-  if (otelOn(context.runtime) && !Object.values(result).some(sendsToCloudWatchMetrics)) {
-    const name = Object.hasOwn(result, "agentcore_metrics")
-      ? "agentcore_metrics_default"
-      : "agentcore_metrics";
-    result[name] = runtimeMetricsTarget(context.region);
+  if (otelOn(context.runtime)) {
+    const own = Object.entries(result).filter(([, entry]) => sendsToCloudWatchMetrics(entry));
+    // CloudWatch takes metrics with a SigV4 signature or a bearer key. A target of the user has
+    // no SigV4 signature on the Runtime, so only one with a key replaces the default target.
+    if (!own.some(([, entry]) => isTable(entry) && entry.secret !== undefined)) {
+      const name = Object.hasOwn(result, "agentcore_metrics")
+        ? "agentcore_metrics_default"
+        : "agentcore_metrics";
+      result[name] = runtimeMetricsTarget(context.region);
+      for (const [unsigned] of own) {
+        warnings.push(
+          `${context.placeOf(["telemetry", unsigned])}: [telemetry.${unsigned}] sends to the ` +
+            "CloudWatch metrics endpoint with no secret. CloudWatch refuses a send with no " +
+            `signature and no key, so no metric of this target gets there. Build adds ` +
+            `[telemetry.${name}] too, which box signs with the execution role. To use your ` +
+            "target, give it an env:// or secret:// key that CloudWatch accepts as a bearer " +
+            "token, or remove the target.",
+        );
+      }
+    }
   }
   return result;
 }

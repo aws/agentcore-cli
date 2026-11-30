@@ -353,11 +353,13 @@ profile that names a pack `box/<name>` fails: box refuses it and names the `@box
   send no spans, set `instrumentation.enableOtel` to `false` in `agentcore.json`. When `enableOtel`
   is on and the agent does not start with `opentelemetry-instrument`, build gives a warning.
 
-  **The default metrics target.** With `enableOtel` on and no target that sends to the CloudWatch
-  metrics endpoint, the Runtime profile gets `[telemetry.agentcore_metrics]`, or
-  `[telemetry.agentcore_metrics_default]` when a target has the name `agentcore_metrics`. It is an
-  `otlp` target with `accepts = ["metrics"]`: box sends the metrics of the agent, such as token use,
-  model call time, and the Strands event loop, to
+  **The default metrics target.** With `enableOtel` on and no target with a key that sends to the
+  CloudWatch metrics endpoint, the Runtime profile gets `[telemetry.agentcore_metrics]`, or
+  `[telemetry.agentcore_metrics_default]` when a target has the name `agentcore_metrics`. A target of
+  yours to that endpoint replaces it only with an `env://` or `secret://` key, which CloudWatch
+  accepts as a bearer token. A target with no key cannot authenticate, so build keeps the default
+  target and warns. The default target is an `otlp` target with `accepts = ["metrics"]`: box sends
+  the metrics of the agent, such as token use, model call time, and the Strands event loop, to
   `https://monitoring.<region of the Runtime>.<DNS suffix>/v1/metrics`, and signs them with the
   execution role. Box adds `/v1/metrics` itself. CloudWatch keeps them as OpenTelemetry metrics, which
   you query with PromQL in CloudWatch Query Studio. They are not in the `bedrock-agentcore`

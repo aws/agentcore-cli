@@ -1892,15 +1892,20 @@ describe("the additions rule", () => {
     });
 
     describe("the default CloudWatch metrics target", () => {
-      /** A third-party `otlp` target that box resolves, with `destination`, which sends metrics. */
-      const userMetrics = (destination: string): ThirdPartyTelemetry => ({
+      /**
+       * A third-party `otlp` target that box resolves, with `destination`, which sends metrics. With
+       * `keyed`, it has an `env://` key, which CloudWatch accepts as a bearer token.
+       */
+      const userMetrics = (destination: string, keyed = true): ThirdPartyTelemetry => ({
         name: "mine",
         kind: "otlp",
         keys: [
           ["destination", destination],
           ["accepts", ["metrics"]],
         ],
+        ...(keyed && { secret: { variable: "CLOUDWATCH_METRICS_KEY", keys: [] } }),
       });
+      const CONTAINER_OFF = runtimeOf("Container");
 
       test.each(BUILDS)(
         "sends the agent's metrics to the CloudWatch metrics endpoint of the Runtime's region, signed with the execution role (%s)",
@@ -1965,14 +1970,73 @@ describe("the additions rule", () => {
         "https://monitoring.eu-west-1.amazonaws.com/v1/metrics",
         "https://monitoring.${{ inputs.aws.region }}.amazonaws.com",
         "https://monitoring.cn-north-1.amazonaws.com.cn:443",
-      ])("adds no default metrics target beside a target of the user to %s", (destination) => {
-        const context = contextOf(OTEL_CONTAINER, {
-          thirdPartyTelemetry: [userMetrics(destination)],
-        });
-        const { table } = apply({}, context);
+      ])(
+        "adds no default metrics target, and no warning, beside a target of the user with a key to %s",
+        (destination) => {
+          const context = contextOf(OTEL_CONTAINER, {
+            thirdPartyTelemetry: [userMetrics(destination)],
+          });
+          const { table, warnings } = apply({}, context);
 
-        expect(Object.keys(tableOf(table))).toEqual(["mine", "agentcore", "agentcore_traces"]);
-        expect(defaultMetricsTelemetry(table, BUILD_REGION)).toEqual([]);
+          expect(Object.keys(tableOf(table))).toEqual(["mine", "agentcore", "agentcore_traces"]);
+          expect(defaultMetricsTelemetry(table, BUILD_REGION)).toEqual([]);
+          expect(warnings.filter((warning) => warning.includes("metrics endpoint"))).toEqual([]);
+        },
+      );
+
+      test("keeps the default metrics target beside a target of the user to the metrics endpoint with no key, and warns at its place", () => {
+        const destination = "https://monitoring.eu-west-1.amazonaws.com";
+        const context = {
+          ...contextOf(OTEL_CONTAINER, {
+            thirdPartyTelemetry: [userMetrics(destination, false)],
+          }),
+          placeOf: (key: readonly string[]) =>
+            key.join(".") === "telemetry.mine" ? `${PROFILE_FILE}:12:1` : PROFILE_FILE,
+        };
+        const { table, warnings } = apply({}, context);
+
+        expect(Object.keys(tableOf(table))).toEqual([
+          "mine",
+          "agentcore",
+          "agentcore_traces",
+          "agentcore_metrics",
+        ]);
+        expect(tableOf(table).agentcore_metrics).toEqual(DEFAULT_METRICS);
+        expect(defaultMetricsTelemetry(table, BUILD_REGION)).toHaveLength(1);
+        expect(warnings).toContain(
+          `${PROFILE_FILE}:12:1: [telemetry.mine] sends to the CloudWatch metrics endpoint with no ` +
+            "secret. CloudWatch refuses a send with no signature and no key, so no metric of this " +
+            "target gets there. Build adds [telemetry.agentcore_metrics] too, which box signs with " +
+            "the execution role. To use your target, give it an env:// or secret:// key that " +
+            "CloudWatch accepts as a bearer token, or remove the target.",
+        );
+      });
+
+      test("adds the default metrics target beside two targets of the metrics endpoint only when neither has a key", () => {
+        const endpoint = "https://monitoring.eu-west-1.amazonaws.com";
+        const keyless = { ...userMetrics(endpoint, false), name: "open" };
+        const both = apply(
+          {},
+          contextOf(OTEL_CONTAINER, { thirdPartyTelemetry: [keyless, userMetrics(endpoint)] }),
+        );
+        const only = apply({}, contextOf(OTEL_CONTAINER, { thirdPartyTelemetry: [keyless] }));
+        const named = (warnings: readonly string[]) =>
+          warnings.filter((warning) => warning.includes("metrics endpoint"));
+
+        expect(tableOf(both.table)).not.toHaveProperty("agentcore_metrics");
+        expect(named(both.warnings)).toEqual([]);
+        expect(tableOf(only.table)).toHaveProperty("agentcore_metrics");
+        expect(named(only.warnings)).toHaveLength(1);
+      });
+
+      test("gives no metrics warning with OTEL off, where no default target comes", () => {
+        const context = contextOf(CONTAINER_OFF, {
+          thirdPartyTelemetry: [userMetrics("https://monitoring.eu-west-1.amazonaws.com", false)],
+        });
+        const { table, warnings } = apply({}, context);
+
+        expect(tableOf(table)).not.toHaveProperty("agentcore_metrics");
+        expect(warnings.filter((warning) => warning.includes("metrics endpoint"))).toEqual([]);
       });
 
       test.each([

@@ -749,10 +749,42 @@ describe("the default X-Ray target of a runtime with OTEL on", () => {
     expect(JSON.parse((file as { text: string }).text).Statement).toEqual([X_RAY, PUT_METRIC_DATA]);
   });
 
-  test("adds no default metrics target, and no metrics grant, when the profile has its own target of the CloudWatch metrics endpoint", async () => {
+  test("adds no default metrics target, and no metrics grant, when the profile has its own target of the CloudWatch metrics endpoint with a key", async () => {
     const root = await project([]);
     const shown = boxShowOf({ egress: API_ROUTE });
-    // No key: a CodeZip runtime carries a third-party target only without one.
+    const own = {
+      kind: "otlp",
+      destination: "https://monitoring.eu-west-1.amazonaws.com",
+      accepts: ["metrics"],
+      secret: { ref: "env://CLOUDWATCH_METRICS_KEY" },
+    };
+    const box = new FakeBoxProfileResolver({
+      ...shown,
+      boxToml: { ...shown.boxToml, telemetry: { mine: own } },
+    });
+    // A CodeZip runtime carries no third-party target with a key, so this runtime is a container.
+    const spec = {
+      ...OTEL_SPEC,
+      runtimes: [{ ...OTEL_SPEC.runtimes[0]!, build: "Container", entrypoint: "main.py" }],
+    } as unknown as ProjectSpec;
+
+    const [network] = await readBoxNetworks(spec, root, box);
+
+    expect(network?.thirdPartyTelemetry?.map(({ name }) => name)).toEqual(["mine"]);
+    expect(network?.runtimeProfile?.telemetry).not.toHaveProperty("agentcore_metrics");
+    expect(network?.telemetry).toEqual([TRACES]);
+    expect(network?.warnings.filter((warning) => warning.includes("metrics endpoint"))).toEqual([]);
+    const [file] = telemetryPolicyWriter
+      .edits([network!], { spec, projectRoot: "/project", env: {}, envLocal: {} })
+      .files!.filter(({ path }) => path === boxTelemetryPolicyFile("agent"));
+    expect(JSON.parse((file as { text: string }).text).Statement).not.toContainEqual(
+      PUT_METRIC_DATA,
+    );
+  });
+
+  test("keeps the default metrics target and its grant beside a target of the CloudWatch metrics endpoint with no key, and warns", async () => {
+    const root = await project([]);
+    const shown = boxShowOf({ egress: API_ROUTE });
     const own = {
       kind: "otlp",
       destination: "https://monitoring.eu-west-1.amazonaws.com",
@@ -766,11 +798,44 @@ describe("the default X-Ray target of a runtime with OTEL on", () => {
     const [network] = await readBoxNetworks(OTEL_SPEC, root, box);
 
     expect(network?.thirdPartyTelemetry?.map(({ name }) => name)).toEqual(["mine"]);
-    expect(network?.runtimeProfile?.telemetry).not.toHaveProperty("agentcore_metrics");
-    expect(network?.telemetry).toEqual([TRACES]);
+    expect(network?.runtimeProfile?.telemetry).toHaveProperty("agentcore_metrics", METRICS_TARGET);
+    expect(network?.telemetry).toEqual([TRACES, METRICS]);
+    expect(network?.warnings.filter((warning) => warning.includes("metrics endpoint"))).toEqual([
+      ".box/agent/local/profile.toml: [telemetry.mine] sends to the CloudWatch metrics endpoint " +
+        "with no secret. CloudWatch refuses a send with no signature and no key, so no metric of " +
+        "this target gets there. Build adds [telemetry.agentcore_metrics] too, which box signs " +
+        "with the execution role. To use your target, give it an env:// or secret:// key that " +
+        "CloudWatch accepts as a bearer token, or remove the target.",
+    ]);
     const [file] = policyOf(network!);
-    expect(JSON.parse((file as { text: string }).text).Statement).not.toContainEqual(
-      PUT_METRIC_DATA,
+    expect(JSON.parse((file as { text: string }).text).Statement).toContainEqual(PUT_METRIC_DATA);
+  });
+
+  test("names the line of a target with no key to the CloudWatch metrics endpoint in its warning", async () => {
+    const root = await project([]);
+    await writeFile(
+      join(root, ...LOCAL, "profile.toml"),
+      'policies = []\n[egress.api]\ndestinations = ["api.example.com"]\n\n' +
+        '[telemetry.mine]\nkind = "otlp"\ndestination = "https://monitoring.eu-west-1.amazonaws.com"\n' +
+        'accepts = ["metrics"]\n',
+    );
+    const shown = boxShowOf({ egress: API_ROUTE });
+    const own = {
+      kind: "otlp",
+      destination: "https://monitoring.eu-west-1.amazonaws.com",
+      accepts: ["metrics"],
+    };
+    const box = new FakeBoxProfileResolver({
+      ...shown,
+      boxToml: { ...shown.boxToml, telemetry: { mine: own } },
+    });
+
+    const [network] = await readBoxNetworks(OTEL_SPEC, root, box);
+
+    const [warning] = network?.warnings.filter((text) => text.includes("metrics endpoint")) ?? [];
+    expect(warning).toStartWith(".box/agent/local/profile.toml:5:");
+    expect(warning).toContain(
+      "[telemetry.mine] sends to the CloudWatch metrics endpoint with no secret",
     );
   });
 
