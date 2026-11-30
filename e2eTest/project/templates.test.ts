@@ -231,7 +231,11 @@ const DeployResponseSchema = z.object({ message: z.string() });
 const JsonObjectSchema = z.record(z.string(), z.unknown());
 const TracesSchema = z.object({
   traces: z.array(
-    z.object({ traceId: z.string(), spanCount: z.union([z.string(), z.number()]).optional() }),
+    z.object({
+      traceId: z.string(),
+      sessionId: z.string().optional(),
+      spanCount: z.union([z.string(), z.number()]).optional(),
+    }),
   ),
 });
 const McpResponseSchema = z.object({
@@ -890,14 +894,9 @@ describe.skipIf(!BOX_DEPLOYS)(
         const projectDir = await createTemplateProject(cli, strands, { deploys: true });
         // The resource of the agent's spans and logs, which the Runtime names after the runtime.
         const service = `${basename(projectDir)}_default_${CREATED_RUNTIME_NAME}.DEFAULT`;
+        const session = getSessionId("box-otel");
         await deployed(cli, projectDir, async () => {
-          await ask(
-            cli,
-            projectDir,
-            CREATED_RUNTIME_NAME,
-            getSessionId("box-otel"),
-            "Reply with a short greeting.",
-          );
+          await ask(cli, projectDir, CREATED_RUNTIME_NAME, session, "Reply with a short greeting.");
           await assertRunsInBox(cli, projectDir);
           const logs = (query: string) =>
             cli.run(
@@ -934,7 +933,8 @@ describe.skipIf(!BOX_DEPLOYS)(
             5 * 60 * 1000,
             20 * 1000,
           );
-          // A trace of the invoke, with the agent's spans and box's.
+          // The trace of the invoke, by its session: box's own start makes a trace of its own, with
+          // box's spans only. The invoke's has the agent's spans and box's for the agent's calls.
           const traceId = await retry(
             async () => {
               const listed = parseResult(
@@ -953,8 +953,9 @@ describe.skipIf(!BOX_DEPLOYS)(
                   projectDir,
                 ),
               );
-              const trace = listed.traces.find((t) => Number(t.spanCount ?? 0) > 1);
-              if (!trace) throw new Error(`no trace with spans yet: ${JSON.stringify(listed)}`);
+              const trace = listed.traces.find((t) => t.sessionId === session);
+              if (!trace)
+                throw new Error(`no trace of session ${session} yet: ${JSON.stringify(listed)}`);
               return trace.traceId;
             },
             10 * 60 * 1000,
