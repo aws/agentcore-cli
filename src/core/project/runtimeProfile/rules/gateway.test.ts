@@ -20,7 +20,9 @@ import {
   gatewayTargetsWriter,
 } from "../../boxNetworkWriters";
 import { boxNetworkRules } from "../../boxProfileResolver-test-support";
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { profileKeyPlaces, runtimeProfileContext } from "../context";
 import { deriveRuntimeProfile } from "../derive";
@@ -177,7 +179,8 @@ describe("the gateway rule", () => {
     ]);
 
     expect(problems).toEqual([]);
-    // The secret moves to the gateway target, which sends the key.
+    // The gateway target sends the key. The env:// secret stays, so the agent keeps the stand-in
+    // that it reads under agentcore dev.
     expect(table).toEqual(
       parse(
         'packs = ["@box/base"]\n' +
@@ -186,20 +189,61 @@ describe("the gateway rule", () => {
           'destinations = ["api.github.com"]\n' +
           'protocol = "http"\n' +
           'x-later-key = "kept"\n' +
+          'secret.ref = "env://GITHUB_TOKEN"\n' +
           backendText("egress.github", "egress-github"),
       ),
     );
   });
 
+  test("keeps an env:// secret without inject on each route of an entry, and drops a secret of another kind", () => {
+    const text = [
+      "[egress.github]",
+      'destinations = ["api.github.com", "uploads.github.com"]',
+      'secret.ref = "env://GITHUB_TOKEN"',
+      'secret.header = "authorization"',
+      'secret.prefix = "Bearer "',
+      'secret.inject = "header"',
+      "[egress.signed]",
+      'destinations = ["signed.example.com"]',
+      'secret.ref = "aws://default"',
+    ].join("\n");
+
+    const { table, problems } = gateway(text, [
+      host("api.github.com", entry("github", "api.github.com"), "egress-github"),
+      host("uploads.github.com", entry("github", "uploads.github.com"), "egress-github-uploads"),
+      host("signed.example.com", entry("signed", "signed.example.com"), "egress-signed"),
+    ]);
+
+    expect(problems).toEqual([]);
+    // Box refuses inject beside a backend, and gives the agent a stand-in without it. Box also
+    // accepts one env:// variable on two routes.
+    const kept =
+      'secret.ref = "env://GITHUB_TOKEN"\nsecret.header = "authorization"\nsecret.prefix = "Bearer "\n';
+    expect(table.egress).toEqual(
+      parse(
+        '[egress.github]\ndestinations = ["api.github.com"]\n' +
+          kept +
+          backendText("egress.github", "egress-github") +
+          '[egress.egress-github-uploads]\ndestinations = ["uploads.github.com"]\n' +
+          kept +
+          backendText("egress.egress-github-uploads", "egress-github-uploads") +
+          '[egress.signed]\ndestinations = ["signed.example.com"]\n' +
+          backendText("egress.signed", "egress-signed"),
+      ).egress,
+    );
+  });
+
   test.each([
-    ["that a pack adds", 'packs = ["@box/base", "@box/anthropic"]\n'],
+    ["that a pack adds", 'packs = ["@box/base", "@box/anthropic"]\n', ""],
     [
       "that the profile changes",
       'packs = ["@box/base", "@box/anthropic"]\n[egress.anthropic]\nsecret.ref = "env://MY_KEY"\n',
+      // The env:// secret of the profile stays, and box merges it with the secret of the pack.
+      'secret.ref = "env://MY_KEY"\n',
     ],
   ])(
     "gives the route of an entry %s the name of the entry, so the table of the pack merges with it",
-    (_label, text) => {
+    (_label, text, secret) => {
       const { table } = gateway(text, [
         host("api.anthropic.com", entry("anthropic", "api.anthropic.com"), "egress-anthropic"),
       ]);
@@ -209,6 +253,7 @@ describe("the gateway rule", () => {
       expect(table.egress).toEqual(
         parse(
           '[egress.anthropic]\ndestinations = ["api.anthropic.com"]\n' +
+            secret +
             backendText("egress.anthropic", "egress-anthropic"),
         ).egress,
       );
@@ -528,20 +573,27 @@ function rendered(label: string): TomlTable {
  * old renderer named each route after its target, and the rule names the route of the first host of
  * an entry after the entry, so that a pack table of that name merges with it. With @box/bedrock,
  * the Bedrock route is `bedrock-api-key`, the route of the pack that the Runtime profile signs in
- * with. The routes are the same.
+ * with. The routes are the same, but for one change: the `github` route keeps the `env://` secret
+ * of its entry, which the old renderer dropped, so the agent keeps its stand-in on AgentCore Runtime.
  */
 const withEntryKeys = (egress: unknown, bedrockPack = true) =>
   Object.fromEntries(
-    Object.entries(egress as TomlTable).map(([key, route]) => [
-      (
-        {
-          ...(bedrockPack && { bedrock: "bedrock-api-key" }),
-          "egress-github": "github",
-          "egress-models-api-one-example-com": "models",
-        } as Record<string, string>
-      )[key] ?? key,
-      route,
-    ]),
+    Object.entries(egress as TomlTable).map(([key, route]) => {
+      const name =
+        (
+          {
+            ...(bedrockPack && { bedrock: "bedrock-api-key" }),
+            "egress-github": "github",
+            "egress-models-api-one-example-com": "models",
+          } as Record<string, string>
+        )[key] ?? key;
+      return [
+        name,
+        name === "github"
+          ? { ...(route as TomlTable), secret: { ref: "env://GITHUB_TOKEN" } }
+          : route,
+      ];
+    }),
   );
 
 /**
@@ -868,4 +920,61 @@ describe("the gateway rule for a gateway of the project", () => {
       },
     ]);
   });
+});
+
+/** Whether the box on PATH has `box profile show --format json --full`. */
+const boxPrintsJson = (() => {
+  if (!Bun.which("box")) return false;
+  const help = Bun.spawnSync(["box", "profile", "show", "--help"], { stderr: "ignore" }).stdout;
+  return ["--format", "--full"].every((flag) => help.toString().includes(flag));
+})();
+
+describe("the box on PATH and the gateway rule", () => {
+  test.skipIf(!boxPrintsJson)(
+    "resolves the route of an [egress] entry with an env:// secret, with no value in the variable (skipped when the box on PATH has no --format json --full)",
+    async () => {
+      const text = [
+        'packs = ["@box/base"]',
+        "[profile]",
+        'name = "gateway-rule-env-secret"',
+        "[agent]",
+        'command = ["/bin/sh"]',
+        "[egress.github]",
+        'destinations = ["api.github.com"]',
+        'secret.ref = "env://GATEWAY_RULE_TEST_TOKEN"',
+        'secret.inject = "header"',
+      ].join("\n");
+      const { table } = gateway(text, [
+        host("api.github.com", entry("github", "api.github.com"), "egress-github"),
+      ]);
+      // The inputs that AgentCore Runtime gives box, as fixed values.
+      const runtimeText = serializeRuntimeProfile(table)
+        .replaceAll("${{ inputs.gateway.url }}", "https://gateway.example.com")
+        .replaceAll("${{ inputs.aws.region }}", "us-east-1");
+      const root = realpathSync(await mkdtemp(join(tmpdir(), "gateway-rule-box-")));
+      try {
+        // Box refuses a profile in a folder that the agent can write, but for its .box folder.
+        await mkdir(join(root, ".box"));
+        await writeFile(join(root, ".box", "profile.toml"), runtimeText);
+        const env = { ...process.env };
+        delete env.GATEWAY_RULE_TEST_TOKEN;
+        const shown = Bun.spawnSync(
+          ["box", "profile", "show", ".box/profile.toml", "--format", "json", "--full"],
+          { cwd: root, env },
+        );
+
+        // Box refuses inject beside a backend. It reads no variable for a secret beside a backend,
+        // and gives the agent a stand-in, as under agentcore dev.
+        expect(shown.stderr.toString()).not.toContain("error");
+        expect(shown.exitCode).toBe(0);
+        const resolved = JSON.parse(shown.stdout.toString()) as {
+          box_toml: { egress: Record<string, { secret?: { ref: string } }> };
+        };
+        expect(resolved.box_toml.egress.github?.secret?.ref).toBe("env://GATEWAY_RULE_TEST_TOKEN");
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+    120_000,
+  );
 });

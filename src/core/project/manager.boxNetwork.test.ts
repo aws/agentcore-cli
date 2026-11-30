@@ -379,7 +379,11 @@ describe("build writes the Box network of the box profile", () => {
       "egress-httpbin-org",
       "github",
     ]);
-    expect(egress.github).toEqual(gatewayRoute("egress-github", "api.github.com"));
+    // The route keeps the env:// secret of its entry, so the agent keeps its stand-in.
+    expect(egress.github).toEqual({
+      ...gatewayRoute("egress-github", "api.github.com"),
+      secret: GITHUB.secret,
+    });
     expect(egress["egress-httpbin-org"]).toEqual(gatewayRoute("egress-httpbin-org", "httpbin.org"));
     // The Memory route has no backend: box signs it with the execution role, for Memory itself.
     expect(egress.agentcore).toEqual({
@@ -713,7 +717,10 @@ describe("build writes the Box network of the box profile", () => {
 
     expect(await targetNames(root)).toEqual(["gh", "weather", "bedrock"]);
     const egress = (await runtimeProfile(root)).egress as Record<string, unknown>;
-    expect(egress.github).toEqual(gatewayRoute("gh", "api.github.com"));
+    expect(egress.github).toEqual({
+      ...gatewayRoute("gh", "api.github.com"),
+      secret: GITHUB.secret,
+    });
   });
 
   test("removes a target it added when the profile no longer allows its host, and only that one", async () => {
