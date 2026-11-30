@@ -144,6 +144,7 @@ jobs:
         with:
           role-to-assume: ${{ env.E2E_AWS_ROLE_ARN }}
           aws-region: ${{ inputs.region || vars.E2E_REGION || 'us-east-1' }}
+          role-duration-seconds: 7200
           unset-current-credentials: true
       # box ships only arm64 builds, so only the macOS (Apple silicon) and Linux arm64 runners can run
       # the Box tests. They skip on a runner with no box on PATH.
