@@ -669,7 +669,7 @@ describe("renderAgentCorePack", () => {
       AGENT_OBSERVABILITY_ENABLED: "${{ inputs.otel.agent_observability_enabled }}",
       OTEL_TRACES_EXPORTER: "otlp",
       OTEL_LOGS_EXPORTER: "otlp",
-      OTEL_METRICS_EXPORTER: "none",
+      OTEL_METRICS_EXPORTER: "otlp",
       OTEL_PYTHON_EXCLUDED_URLS: "${{ inputs.otel.python_excluded_urls }}",
       OTEL_RESOURCE_ATTRIBUTES: "${{ inputs.runtime.resource_attributes }}",
     });

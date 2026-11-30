@@ -38,8 +38,11 @@ import {
   agentStartsUnderOtel,
   apply,
   DEFAULT_TELEMETRY_TARGET,
+  defaultLogTargetNotice,
+  defaultMetricsTelemetry,
   defaultTracesTelemetry,
   MEMORY_ROUTE,
+  runtimeMetricsTarget,
   runtimeProfileHeader,
   runtimeTracesTarget,
 } from "./additions";
@@ -226,6 +229,18 @@ const DEFAULT_TRACES = {
   log_stream: "${{ inputs.runtime.traces_log_stream }}",
 };
 
+/**
+ * The default CloudWatch metrics target of a Runtime profile with OTEL on: the agent's own metrics,
+ * to the metrics endpoint of the Runtime's region, in the partition of {@link BUILD_REGION}.
+ */
+const DEFAULT_METRICS = {
+  kind: "otlp",
+  destination: "https://monitoring.${{ inputs.aws.region }}.amazonaws.com",
+  accepts: ["metrics"],
+  include: ["metrics"],
+  secret: { ref: "aws://" },
+};
+
 /** The words that start the agent under opentelemetry-instrument on the Runtime. */
 const OTEL_START: Record<Build, string[]> = {
   CodeZip: ["${{ inputs.python.path }}", "${{ inputs.code.dir }}/bin/opentelemetry-instrument"],
@@ -257,8 +272,8 @@ function withApiKeySignIn(profile: TomlTable): TomlTable {
 
 /**
  * `profile`, a Runtime profile with OTEL off, as OTEL on gives it: the agent starts under
- * opentelemetry-instrument, and the default X-Ray target comes last when no target is
- * `cloudwatch_traces`. Nothing else changes.
+ * opentelemetry-instrument, the default X-Ray target comes next when no target is
+ * `cloudwatch_traces`, and the default metrics target comes last. Nothing else changes.
  */
 function withOtel(profile: TomlTable, build: Build): TomlTable {
   const result = structuredClone(profile);
@@ -268,6 +283,7 @@ function withOtel(profile: TomlTable, build: Build): TomlTable {
   if (!Object.values(telemetry).some(({ kind }) => kind === "cloudwatch_traces")) {
     telemetry.agentcore_traces = DEFAULT_TRACES;
   }
+  telemetry.agentcore_metrics = DEFAULT_METRICS;
   return result;
 }
 
@@ -1677,6 +1693,7 @@ describe("the additions rule", () => {
         expect(tableOf(apply({}, contextOf(otelRuntime(build))).table)).toEqual({
           agentcore: DEFAULT_TARGET,
           agentcore_traces: DEFAULT_TRACES,
+          agentcore_metrics: DEFAULT_METRICS,
         });
         expect(tableOf(apply({}, contextOf(runtimeOf(build))).table)).toEqual({
           agentcore: DEFAULT_TARGET,
@@ -1759,7 +1776,7 @@ describe("the additions rule", () => {
             apply(local, contextOf(OTEL_CODEZIP, { telemetry: acceptedTelemetry(local) })).table,
           ),
         ),
-      ).toEqual(["logs", "agentcore_traces"]);
+      ).toEqual(["logs", "agentcore_traces", "agentcore_metrics"]);
     });
 
     test("adds no default X-Ray target when the profile has its own cloudwatch_traces target", () => {
@@ -1772,6 +1789,7 @@ describe("the additions rule", () => {
       ).toEqual({
         "x-ray": { kind: "cloudwatch_traces", region: BUILD_REGION, secret: { ref: "aws://" } },
         agentcore: DEFAULT_TARGET,
+        agentcore_metrics: DEFAULT_METRICS,
       });
     });
 
@@ -1781,7 +1799,7 @@ describe("the additions rule", () => {
       ];
 
       expect(Object.keys(tableOf(apply({}, contextOf(OTEL_CODEZIP, { telemetry })).table))).toEqual(
-        ["pack-traces", "agentcore"],
+        ["pack-traces", "agentcore", "agentcore_metrics"],
       );
     });
 
@@ -1824,7 +1842,11 @@ describe("the additions rule", () => {
         apply(local, contextOf(OTEL_CODEZIP, { telemetry: acceptedTelemetry(local) })).table,
       );
 
-      expect(Object.keys(telemetry)).toEqual(["agentcore_traces", "agentcore_traces_default"]);
+      expect(Object.keys(telemetry)).toEqual([
+        "agentcore_traces",
+        "agentcore_traces_default",
+        "agentcore_metrics",
+      ]);
       expect(telemetry.agentcore_traces_default).toEqual(DEFAULT_TRACES);
     });
 
@@ -1841,14 +1863,14 @@ describe("the additions rule", () => {
       const routed = contextOf(OTEL_CODEZIP);
       const plain = contextOf(OTEL_CODEZIP, { boxVersion: "0.3.0" });
 
-      expect(runtimeProfileHeader(routed, apply({}, routed).table).at(-1)).toBe(
+      expect(runtimeProfileHeader(routed, apply({}, routed).table).at(-2)).toBe(
         "[telemetry.agentcore_traces] is the default X-Ray target: the agent's spans and box's " +
           "own, in the Runtime's region, to the runtime's own log group and log stream, which " +
           "box reads from OTEL_EXPORTER_OTLP_TRACES_HEADERS when the run starts. Add a " +
           `cloudwatch_traces target to ${PROFILE_FILE} to use another, or set ` +
           "instrumentation.enableOtel to false in agentcore.json to send none.",
       );
-      expect(runtimeProfileHeader(plain, apply({}, plain).table).at(-1)).toBe(
+      expect(runtimeProfileHeader(plain, apply({}, plain).table).at(-2)).toBe(
         "[telemetry.agentcore_traces] is the default X-Ray target: the agent's spans and box's " +
           `own, in the Runtime's region. Add a cloudwatch_traces target to ${PROFILE_FILE} to ` +
           "use another, or set instrumentation.enableOtel to false in agentcore.json to send none.",
@@ -1867,6 +1889,177 @@ describe("the additions rule", () => {
         },
       ]);
       expect(defaultTracesTelemetry(apply({}, contextOf(CODEZIP)).table, BUILD_REGION)).toEqual([]);
+    });
+
+    describe("the default CloudWatch metrics target", () => {
+      /** A third-party `otlp` target that box resolves, with `destination`, which sends metrics. */
+      const userMetrics = (destination: string): ThirdPartyTelemetry => ({
+        name: "mine",
+        kind: "otlp",
+        keys: [
+          ["destination", destination],
+          ["accepts", ["metrics"]],
+        ],
+      });
+
+      test.each(BUILDS)(
+        "sends the agent's metrics to the CloudWatch metrics endpoint of the Runtime's region, signed with the execution role (%s)",
+        (build) => {
+          const { table } = apply({}, contextOf(otelRuntime(build)));
+
+          expect(tableOf(table).agentcore_metrics).toEqual(DEFAULT_METRICS);
+          expect(runtimeMetricsTarget(BUILD_REGION)).toEqual(DEFAULT_METRICS);
+          expect(defaultMetricsTelemetry(table, BUILD_REGION)).toEqual([
+            {
+              name: "agentcore_metrics",
+              kind: "cloudwatch_metrics",
+              region: BUILD_REGION,
+              include: ["metrics"],
+            },
+          ]);
+        },
+      );
+
+      test.each(BUILDS)("adds none with OTEL off (%s)", (build) => {
+        const { table } = apply({}, contextOf(runtimeOf(build)));
+
+        expect(tableOf(table)).not.toHaveProperty("agentcore_metrics");
+        expect(defaultMetricsTelemetry(table, BUILD_REGION)).toEqual([]);
+      });
+
+      test.each([
+        ["true", false],
+        [" TRUE ", false],
+        ["false", true],
+      ])(
+        "adds the default metrics target only when the envVars do not set DISABLE_ADOT_OBSERVABILITY to true (%j)",
+        (value, added) => {
+          const runtime = {
+            ...OTEL_CONTAINER,
+            envVars: [{ name: "DISABLE_ADOT_OBSERVABILITY", value }],
+          } as ProjectRuntime;
+          const { table } = apply({}, contextOf(runtime));
+
+          expect(Object.hasOwn(tableOf(table), "agentcore_metrics")).toBe(added);
+          expect(defaultMetricsTelemetry(table, BUILD_REGION)).toHaveLength(added ? 1 : 0);
+        },
+      );
+
+      test.each([
+        ["cn-north-1", "amazonaws.com.cn"],
+        ["cn-northwest-1", "amazonaws.com.cn"],
+        ["us-gov-west-1", "amazonaws.com"],
+        ["eu-west-1", "amazonaws.com"],
+      ])("names the DNS suffix of the partition of the build region (%s)", (region, suffix) => {
+        const context = { ...contextOf(OTEL_CONTAINER), region };
+        const { table } = apply({}, context);
+
+        expect(tableOf(table).agentcore_metrics).toMatchObject({
+          destination: `https://monitoring.\${{ inputs.aws.region }}.${suffix}`,
+        });
+        expect(defaultMetricsTelemetry(table, region)).toHaveLength(1);
+      });
+
+      test.each([
+        "https://monitoring.eu-west-1.amazonaws.com",
+        "https://monitoring.eu-west-1.amazonaws.com/v1/metrics",
+        "https://monitoring.${{ inputs.aws.region }}.amazonaws.com",
+        "https://monitoring.cn-north-1.amazonaws.com.cn:443",
+      ])("adds no default metrics target beside a target of the user to %s", (destination) => {
+        const context = contextOf(OTEL_CONTAINER, {
+          thirdPartyTelemetry: [userMetrics(destination)],
+        });
+        const { table } = apply({}, context);
+
+        expect(Object.keys(tableOf(table))).toEqual(["mine", "agentcore", "agentcore_traces"]);
+        expect(defaultMetricsTelemetry(table, BUILD_REGION)).toEqual([]);
+      });
+
+      test.each([
+        "https://otel.example.com",
+        "https://monitoring.example.com.evil",
+        "http://monitoring.eu-west-1.amazonaws.com",
+      ])(
+        "adds the default metrics target beside a target that does not send to the CloudWatch metrics endpoint (%s)",
+        (destination) => {
+          // The last one names no TLS, and box refuses a signed target with no https:// destination.
+          const context = contextOf(OTEL_CONTAINER, {
+            thirdPartyTelemetry: [userMetrics(destination)],
+          });
+
+          expect(tableOf(apply({}, context).table).agentcore_metrics).toEqual(DEFAULT_METRICS);
+        },
+      );
+
+      test("names the default metrics target agentcore_metrics_default when a target is agentcore_metrics", () => {
+        const local = { telemetry: { agentcore_metrics: CLOUDWATCH.logs } };
+        const telemetry = tableOf(
+          apply(local, contextOf(OTEL_CODEZIP, { telemetry: acceptedTelemetry(local) })).table,
+        );
+
+        expect(Object.keys(telemetry)).toEqual([
+          "agentcore_metrics",
+          "agentcore_traces",
+          "agentcore_metrics_default",
+        ]);
+        expect(telemetry.agentcore_metrics_default).toEqual(DEFAULT_METRICS);
+        expect(defaultMetricsTelemetry({ telemetry }, BUILD_REGION)).toEqual([
+          {
+            name: "agentcore_metrics_default",
+            kind: "cloudwatch_metrics",
+            region: BUILD_REGION,
+            include: ["metrics"],
+          },
+        ]);
+      });
+
+      test("does not take a target of the user with the same keys in another partition for the default", () => {
+        const china = runtimeMetricsTarget("cn-north-1");
+
+        expect(defaultMetricsTelemetry({ telemetry: { mine: china } }, BUILD_REGION)).toEqual([]);
+      });
+
+      test("names the default metrics target in the header, last", () => {
+        const context = contextOf(OTEL_CODEZIP);
+
+        expect(runtimeProfileHeader(context, apply({}, context).table).at(-1)).toBe(
+          "[telemetry.agentcore_metrics] is the default CloudWatch metrics target: the agent's own " +
+            "metrics, over OTLP, to the CloudWatch metrics endpoint of the Runtime's region. " +
+            "CloudWatch charges for them. Set instrumentation.enableOtel to false in " +
+            "agentcore.json to send none.",
+        );
+        expect(
+          runtimeProfileHeader(contextOf(CODEZIP), apply({}, contextOf(CODEZIP)).table).join("\n"),
+        ).not.toContain("metrics target");
+      });
+
+      test("names the metrics and their cost in the notice of create only with OTEL on", () => {
+        const on = defaultLogTargetNotice("agent", PROFILE_FILE, true);
+        const off = defaultLogTargetNotice("agent", PROFILE_FILE);
+
+        expect(on.startsWith(off)).toBe(true);
+        expect(on.slice(off.length)).toBe(
+          " With instrumentation.enableOtel on, box also sends the agent's metrics to CloudWatch " +
+            "metrics in the region of the runtime, and CloudWatch charges for them. To send no " +
+            "metrics, set instrumentation.enableOtel to false.",
+        );
+        expect(off).not.toContain("metrics");
+      });
+
+      test.each(BUILDS)(
+        "gives the agent OTEL_METRICS_EXPORTER otlp with OTEL on, and no OTEL variable with OTEL off (%s)",
+        (build) => {
+          const pack = (runtime: ProjectRuntime) =>
+            parse(renderAgentCorePack(specOf(runtime), runtime)) as {
+              agent?: { env?: Record<string, string> };
+            };
+
+          expect(pack(otelRuntime(build)).agent?.env?.OTEL_METRICS_EXPORTER).toBe("otlp");
+          expect(pack(runtimeOf(build)).agent?.env ?? {}).not.toHaveProperty(
+            "OTEL_METRICS_EXPORTER",
+          );
+        },
+      );
     });
 
     test.each(BUILDS)(

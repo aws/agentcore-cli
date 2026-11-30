@@ -35,6 +35,14 @@ type CloudWatchTarget = {
       /** Spans, to X-Ray's OTLP endpoint. */
       readonly kind: "cloudwatch_traces";
     }
+  | {
+      /**
+       * The agent's metrics, to the CloudWatch metrics OTLP endpoint: the default metrics target of
+       * the AgentCore Runtime profile, an `otlp` target that box signs with a bare `aws://`. A box
+       * profile has no such kind, so only build gives it.
+       */
+      readonly kind: "cloudwatch_metrics";
+    }
 );
 
 /** The longest log group or log stream name CloudWatch Logs accepts, as Box checks it. */

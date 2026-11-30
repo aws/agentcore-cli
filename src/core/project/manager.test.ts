@@ -863,7 +863,11 @@ describe("FsProjectManager.create box profile", () => {
       );
       expect(events).toContainEqual({
         type: "warning",
-        message: defaultLogTargetNotice(AGENT_PYTHON_STRANDS_BOX.runtimeName, BOX_PROFILE_FILE),
+        message: defaultLogTargetNotice(
+          AGENT_PYTHON_STRANDS_BOX.runtimeName,
+          BOX_PROFILE_FILE,
+          true,
+        ),
       });
     },
   );

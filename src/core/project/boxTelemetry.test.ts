@@ -33,6 +33,18 @@ const TRACES_STATEMENT = {
   Action: ["xray:PutSpans", "xray:PutTraceSegments"],
   Resource: "*",
 };
+const METRICS: CloudWatchTelemetry = {
+  name: "agentcore_metrics",
+  kind: "cloudwatch_metrics",
+  region: "us-west-2",
+  include: ["metrics"],
+};
+const METRICS_STATEMENT = {
+  Sid: "BoxTelemetryToCloudWatchMetrics",
+  Effect: "Allow",
+  Action: ["cloudwatch:PutMetricData"],
+  Resource: "*",
+};
 
 describe("boxTelemetryPolicy", () => {
   test("lets a cloudwatch_logs target put log events in its own group and stream only", () => {
@@ -54,6 +66,23 @@ describe("boxTelemetryPolicy", () => {
       Version: "2012-10-17",
       Statement: [LOGS_STATEMENT, TRACES_STATEMENT],
     });
+  });
+
+  test("lets the default metrics target put metric data, which has no resource type", () => {
+    expect(boxTelemetryPolicy([METRICS])).toEqual({
+      Version: "2012-10-17",
+      Statement: [METRICS_STATEMENT],
+    });
+  });
+
+  test("gives the metrics statement once, after the logs and the X-Ray statements", () => {
+    expect(
+      boxTelemetryPolicy([METRICS, LOGS, { ...METRICS, name: "second" }, TRACES])?.Statement,
+    ).toEqual([LOGS_STATEMENT, TRACES_STATEMENT, METRICS_STATEMENT]);
+  });
+
+  test("gives no metrics statement without the metrics target", () => {
+    expect(boxTelemetryPolicy([LOGS, TRACES])?.Statement).not.toContainEqual(METRICS_STATEMENT);
   });
 
   test("lists each log stream once, with the partition of its region", () => {

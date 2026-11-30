@@ -37,7 +37,11 @@ import { describeEntry, describeRule, ruleOrigin } from "./places";
 import { placeOf, type ParsedPolicy } from "./policyParser";
 import { runtimeProfileContext } from "../runtimeProfile/context";
 import { deriveRuntimeProfile } from "../runtimeProfile/derive";
-import { defaultTracesTelemetry, runtimeProfileHeader } from "../runtimeProfile/rules/additions";
+import {
+  defaultMetricsTelemetry,
+  defaultTracesTelemetry,
+  runtimeProfileHeader,
+} from "../runtimeProfile/rules/additions";
 import type { TomlTable } from "../runtimeProfile/types";
 import type { ParsedProfile } from "./profileParser";
 import { withDeployRegion, type CloudWatchTelemetry, type ThirdPartyTelemetry } from "./telemetry";
@@ -149,7 +153,8 @@ export interface BoxNetwork {
   readonly policyFiles: readonly string[];
   /**
    * The CloudWatch targets of the profile's `[telemetry]`, then the default X-Ray target of
-   * {@link runtimeProfile} (`DEFAULT_TRACES_TARGET`); absent means none.
+   * {@link runtimeProfile} (`DEFAULT_TRACES_TARGET`), then its default CloudWatch metrics target
+   * (`runtimeMetricsTarget`); absent means none.
    */
   readonly telemetry?: readonly CloudWatchTelemetry[];
   /**
@@ -278,11 +283,14 @@ export function buildBoxNetwork(
   failures.push(
     ...(derived?.problems ?? []).map(({ code, reason, place }) => ({ code, reason, place })),
   );
-  const defaultTraces = derived ? defaultTracesTelemetry(derived.profile, project.region) : [];
+  const defaults = derived
+    ? [
+        ...defaultTracesTelemetry(derived.profile, project.region),
+        ...defaultMetricsTelemetry(derived.profile, project.region),
+      ]
+    : [];
   const sent =
-    telemetry || defaultTraces.length > 0
-      ? [...(telemetry?.telemetry ?? []), ...defaultTraces]
-      : undefined;
+    telemetry || defaults.length > 0 ? [...(telemetry?.telemetry ?? []), ...defaults] : undefined;
   return {
     runtime: project.runtime.name,
     gateway: project.gateway,

@@ -650,6 +650,25 @@ describe("the default X-Ray target of a runtime with OTEL on", () => {
     Action: ["xray:PutSpans", "xray:PutTraceSegments"],
     Resource: "*",
   };
+  const METRICS = {
+    name: "agentcore_metrics",
+    kind: "cloudwatch_metrics" as const,
+    region: "us-west-2",
+    include: ["metrics"],
+  };
+  const PUT_METRIC_DATA = {
+    Sid: "BoxTelemetryToCloudWatchMetrics",
+    Effect: "Allow",
+    Action: ["cloudwatch:PutMetricData"],
+    Resource: "*",
+  };
+  const METRICS_TARGET = {
+    kind: "otlp",
+    destination: "https://monitoring.${{ inputs.aws.region }}.amazonaws.com",
+    accepts: ["metrics"],
+    include: ["metrics"],
+    secret: { ref: "aws://" },
+  };
 
   /** The telemetry policy file that build writes for the model `network`. */
   const policyOf = (network: NonNullable<Awaited<ReturnType<typeof readBoxNetworks>>[number]>) =>
@@ -660,14 +679,14 @@ describe("the default X-Ray target of a runtime with OTEL on", () => {
       envLocal: {},
     }).files ?? [];
 
-  test("gets the grant of the execution role for X-Ray, and with OTEL off gets none", async () => {
+  test("gets the grants of the execution role for X-Ray and for CloudWatch metrics, and with OTEL off gets none", async () => {
     const root = await project([]);
     const box = new FakeBoxProfileResolver(boxShowOf({ egress: API_ROUTE }));
 
     const [on] = await readBoxNetworks(OTEL_SPEC, root, box);
     const [off] = await readBoxNetworks(SPEC, root, box);
 
-    expect(on?.telemetry).toEqual([TRACES]);
+    expect(on?.telemetry).toEqual([TRACES, METRICS]);
     const telemetry = on?.runtimeProfile?.telemetry as Record<string, unknown>;
     expect(telemetry.agentcore_traces).toEqual({
       kind: "cloudwatch_traces",
@@ -679,12 +698,14 @@ describe("the default X-Ray target of a runtime with OTEL on", () => {
         log_stream: "${{ inputs.runtime.traces_log_stream }}",
       }),
     });
+    expect(telemetry.agentcore_metrics).toEqual(METRICS_TARGET);
     const [file] = policyOf(on!);
     expect(JSON.parse((file as { text: string }).text)).toEqual({
       Version: "2012-10-17",
-      Statement: [X_RAY],
+      Statement: [X_RAY, PUT_METRIC_DATA],
     });
     expect(off?.telemetry).toBeUndefined();
+    expect(off?.runtimeProfile?.telemetry).not.toHaveProperty("agentcore_metrics");
     expect(policyOf(off!)).toEqual([{ path: boxTelemetryPolicyFile("agent"), remove: true }]);
   });
 
@@ -721,10 +742,110 @@ describe("the default X-Ray target of a runtime with OTEL on", () => {
 
     expect(network?.telemetry).toEqual([
       { name: "mine", kind: "cloudwatch_traces", region: "eu-west-1" },
+      METRICS,
     ]);
     expect(network?.runtimeProfile?.telemetry).not.toHaveProperty("agentcore_traces");
     const [file] = policyOf(network!);
-    expect(JSON.parse((file as { text: string }).text).Statement).toEqual([X_RAY]);
+    expect(JSON.parse((file as { text: string }).text).Statement).toEqual([X_RAY, PUT_METRIC_DATA]);
+  });
+
+  test("adds no default metrics target, and no metrics grant, when the profile has its own target of the CloudWatch metrics endpoint", async () => {
+    const root = await project([]);
+    const shown = boxShowOf({ egress: API_ROUTE });
+    // No key: a CodeZip runtime carries a third-party target only without one.
+    const own = {
+      kind: "otlp",
+      destination: "https://monitoring.eu-west-1.amazonaws.com",
+      accepts: ["metrics"],
+    };
+    const box = new FakeBoxProfileResolver({
+      ...shown,
+      boxToml: { ...shown.boxToml, telemetry: { mine: own } },
+    });
+
+    const [network] = await readBoxNetworks(OTEL_SPEC, root, box);
+
+    expect(network?.thirdPartyTelemetry?.map(({ name }) => name)).toEqual(["mine"]);
+    expect(network?.runtimeProfile?.telemetry).not.toHaveProperty("agentcore_metrics");
+    expect(network?.telemetry).toEqual([TRACES]);
+    const [file] = policyOf(network!);
+    expect(JSON.parse((file as { text: string }).text).Statement).not.toContainEqual(
+      PUT_METRIC_DATA,
+    );
+  });
+
+  test("adds the default metrics target beside a third-party target that sends spans", async () => {
+    const root = await project([]);
+    const shown = boxShowOf({ egress: API_ROUTE });
+    const langfuse = {
+      kind: "langfuse",
+      destination: "https://cloud.langfuse.com",
+      secret: { ref: "env://LANGFUSE_AUTH" },
+    };
+    const box = new FakeBoxProfileResolver({
+      ...shown,
+      boxToml: { ...shown.boxToml, telemetry: { langfuse } },
+    });
+
+    const [network] = await readBoxNetworks(OTEL_SPEC, root, box);
+
+    expect(network?.runtimeProfile?.telemetry).toHaveProperty("agentcore_metrics", METRICS_TARGET);
+    expect(network?.telemetry).toEqual([TRACES, METRICS]);
+  });
+
+  test("gives a PRIVATE_VPC runtime the default metrics target and its grant, as for a public runtime", async () => {
+    const root = await project([]);
+    const box = new FakeBoxProfileResolver(boxShowOf({ egress: API_ROUTE }));
+    const spec = {
+      ...OTEL_SPEC,
+      runtimes: [{ ...OTEL_SPEC.runtimes[0]!, containment: "PRIVATE_VPC" }],
+    } as unknown as ProjectSpec;
+
+    const [network] = await readBoxNetworks(spec, root, box);
+
+    expect(network?.runtimeProfile?.telemetry).toHaveProperty("agentcore_metrics", METRICS_TARGET);
+    expect(network?.telemetry).toEqual([TRACES, METRICS]);
+  });
+
+  test("gives each runtime of two the grant of its own metrics target, and none with OTEL off", async () => {
+    const root = await project([]);
+    await writeProfile(root, "second", []);
+    await writeFile(join(root, ".box", "second", "local", "policy.dw"), "// no rule\n");
+    const box = new FakeBoxProfileResolver(boxShowOf({ egress: API_ROUTE }));
+    const spec = {
+      ...OTEL_SPEC,
+      runtimes: [
+        OTEL_SPEC.runtimes[0]!,
+        {
+          ...OTEL_SPEC.runtimes[0]!,
+          name: "second",
+          codeLocation: "app/second",
+          instrumentation: { enableOtel: false },
+        },
+      ],
+      agentCoreGateways: [
+        boxGatewaySpec("agent", "strands-box"),
+        boxGatewaySpec("second", "strands-box"),
+      ],
+    } as unknown as ProjectSpec;
+
+    const networks = await readBoxNetworks(spec, root, box);
+    const byName = new Map(networks.map((network) => [network.runtime, network]));
+    const files = telemetryPolicyWriter.edits(networks, {
+      spec,
+      projectRoot: root,
+      env: {},
+      envLocal: {},
+    }).files;
+
+    expect(byName.get("agent")?.telemetry).toEqual([TRACES, METRICS]);
+    expect(byName.get("second")?.telemetry).toBeUndefined();
+    expect(byName.get("second")?.runtimeProfile?.telemetry).not.toHaveProperty("agentcore_metrics");
+    const agentFile = files?.find(({ path }) => path === boxTelemetryPolicyFile("agent"));
+    expect(JSON.parse((agentFile as { text: string }).text).Statement).toContainEqual(
+      PUT_METRIC_DATA,
+    );
+    expect(files).toContainEqual({ path: boxTelemetryPolicyFile("second"), remove: true });
   });
 });
 

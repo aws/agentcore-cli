@@ -607,7 +607,7 @@ describe("gateway targets in a Box project", () => {
     // The notice of the default log target comes after agentcore.json is written.
     const notice = {
       type: "warning",
-      message: defaultLogTargetNotice("search", ".box/search/local/profile.toml"),
+      message: defaultLogTargetNotice("search", ".box/search/local/profile.toml", true),
     };
     const written = events.findIndex((event) =>
       (event as { message?: string }).message?.startsWith("updating project spec file"),

@@ -89,6 +89,7 @@ import {
   boxUvSyncEnv,
   hasBoxProfile,
   observabilityOff,
+  otelOn,
   renderAwsMetadataPolicy,
   renderBoxProfile,
   runsInBox,
@@ -2679,7 +2680,11 @@ function defaultLogTargetNotices(
     .filter((runtime) => runsInBox(isBoxProject(spec), runtime) && !observabilityOff(runtime))
     .map((runtime) => ({
       type: "warning",
-      message: defaultLogTargetNotice(runtime.name, boxLocalProfileFile(runtime.name)),
+      message: defaultLogTargetNotice(
+        runtime.name,
+        boxLocalProfileFile(runtime.name),
+        otelOn(runtime),
+      ),
     }));
 }
 

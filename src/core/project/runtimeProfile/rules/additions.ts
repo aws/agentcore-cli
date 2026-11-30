@@ -18,12 +18,14 @@
  * | `plugins` | the user's plugins, then @box/aws-secrets-manager when a carried target has a key |
  * | `[telemetry.agentcore]` | added when no target is `cloudwatch_logs`: the runtime's own log group and log stream |
  * | `[telemetry.agentcore_traces]` | added with OTEL on when no target is `cloudwatch_traces`: X-Ray in the Runtime's region, to the runtime's own log group and spans stream when the box takes them |
+ * | `[telemetry.agentcore_metrics]` | added with OTEL on when no target sends to the CloudWatch metrics endpoint: the agent's own metrics, over OTLP, to that endpoint in the Runtime's region |
  * | `[egress.agentcore]` | added when the project has a Memory and no route of the profile has the AgentCore host: that host, which box signs with a bare `aws://` and sends to directly, not through the Box gateway |
  * | a route to the AgentCore host | with a Memory in the project, it goes to the host directly, signed with a bare `aws://`, with its name and other keys |
  *
  * It moves no path: the paths rule runs after it and moves each path of the user.
  */
 import { posix } from "node:path";
+import { partition } from "@aws-sdk/util-endpoints";
 import { BOX_EGRESS_TARGET_PREFIX, agentCoreDataPlaneHost } from "../../boxNetwork/egress";
 import { BOX_MEMORY_ROUTE_NAME, hasProjectMemory } from "../../boxMemory";
 import { parseDestination } from "../../boxNetwork/egress";
@@ -137,6 +139,40 @@ export function runtimeTracesTarget(boxVersion?: string): TomlTable {
   };
 }
 
+/**
+ * The CloudWatch metrics target of a Runtime profile with OTEL on ({@link otelOn}) that has no
+ * target that sends to the CloudWatch metrics endpoint: the agent's own metrics, over OTLP, to the
+ * metrics endpoint of the Runtime's region, signed with the execution role. Box sends each batch to
+ * `/v1/metrics` of the destination, so the destination names only the host. `region`, the region
+ * that build builds for, gives the DNS suffix of its partition.
+ */
+export function runtimeMetricsTarget(region: string): TomlTable {
+  return {
+    kind: "otlp",
+    destination: `https://monitoring.${RUNTIME_INPUTS.awsRegion}.${partition(region).dnsSuffix}`,
+    accepts: ["metrics"],
+    include: ["metrics"],
+    secret: { ref: RUNTIME_AWS_SIGNER },
+  };
+}
+
+/**
+ * The destination of a target that sends to the CloudWatch metrics endpoint: `monitoring.`, a
+ * region or an input, and the DNS suffix of an AWS partition, with no path or with any path.
+ */
+const CLOUDWATCH_METRICS_DESTINATION =
+  /^https:\/\/monitoring\.(?:\$\{\{[^}]*\}\}|[a-z0-9-]+)\.(?:amazonaws\.com(?:\.cn)?|amazonaws\.eu|api\.aws|c2s\.ic\.gov|sc2s\.sgov\.gov|cloud\.adc-e\.uk|csp\.hci\.ic\.gov)(?::443)?(?:\/|$)/i;
+
+/** Whether `entry`, a `[telemetry.<name>]` table, is an `otlp` target of the CloudWatch metrics endpoint. */
+function sendsToCloudWatchMetrics(entry: unknown): boolean {
+  return (
+    isTable(entry) &&
+    entry.kind === "otlp" &&
+    typeof entry.destination === "string" &&
+    CLOUDWATCH_METRICS_DESTINATION.test(entry.destination.trim())
+  );
+}
+
 /** The program that starts a Python command with the OpenTelemetry instrumentation. */
 const OTEL_INSTRUMENT = "opentelemetry-instrument";
 
@@ -161,16 +197,26 @@ function runtimeRegionEnv(bedrock: boolean): Record<string, string> {
 
 /**
  * The notice that `agentcore create` and `agentcore add runtime` give for a box runtime: what the
- * default log target sends, where, what it costs, and how to turn it off.
+ * default log target sends, where, what it costs, and how to turn it off. With `otel`, it also
+ * names the default metrics target ({@link runtimeMetricsTarget}).
  */
-export function defaultLogTargetNotice(runtimeName: string, profileFile: string): string {
+export function defaultLogTargetNotice(
+  runtimeName: string,
+  profileFile: string,
+  otel = false,
+): string {
   return (
     `runtime "${runtimeName}": when ${profileFile} has no cloudwatch_logs target, box on ` +
     "AgentCore Runtime sends its deny, permit, and trace records to the log group of the " +
     "runtime, /aws/bedrock-agentcore/runtimes/<runtime ID>-DEFAULT, log stream otel-rt-logs. The " +
     "Runtime makes that log group, so its retention applies, and the log group stays after the " +
     "runtime is removed. CloudWatch Logs charges for the records. To send none, set " +
-    `${OBSERVABILITY_OFF_ENV} to "true" in the envVars of the runtime in agentcore.json.`
+    `${OBSERVABILITY_OFF_ENV} to "true" in the envVars of the runtime in agentcore.json.` +
+    (otel
+      ? " With instrumentation.enableOtel on, box also sends the agent's metrics to CloudWatch " +
+        "metrics in the region of the runtime, and CloudWatch charges for them. To send no " +
+        "metrics, set instrumentation.enableOtel to false."
+      : "")
   );
 }
 
@@ -214,6 +260,12 @@ export function runtimeProfileHeader(
         `. Add a cloudwatch_traces target to ${context.profileFile} to use ` +
         "another, or set instrumentation.enableOtel to false in agentcore.json to send none.",
     ),
+    ...defaultMetricsTargets(profile, context.region).map(
+      (name) =>
+        `[telemetry.${name}] is the default CloudWatch metrics target: the agent's own metrics, ` +
+        "over OTLP, to the CloudWatch metrics endpoint of the Runtime's region. CloudWatch " +
+        "charges for them. Set instrumentation.enableOtel to false in agentcore.json to send none.",
+    ),
   ];
 }
 
@@ -241,6 +293,33 @@ export function defaultTracesTelemetry(
     kind: "cloudwatch_traces",
     region,
     include: [...DEFAULT_TRACES_TARGET.include],
+  }));
+}
+
+/**
+ * The name of each default CloudWatch metrics target ({@link runtimeMetricsTarget} for `region`) in
+ * the `[telemetry]` of `profile`.
+ */
+function defaultMetricsTargets(profile: Readonly<TomlTable>, region: string): string[] {
+  const form = runtimeMetricsTarget(region);
+  return Object.entries(tableOf(profile.telemetry))
+    .filter(([, target]) => sameValue(target, form))
+    .map(([name]) => name);
+}
+
+/**
+ * Each default CloudWatch metrics target of `profile`, a Runtime profile, as a CloudWatch target in
+ * `region`, the region build builds for: the execution role needs a grant for it.
+ */
+export function defaultMetricsTelemetry(
+  profile: Readonly<TomlTable>,
+  region: string,
+): CloudWatchTelemetry[] {
+  return defaultMetricsTargets(profile, region).map((name) => ({
+    name,
+    kind: "cloudwatch_metrics",
+    region,
+    include: ["metrics"],
   }));
 }
 
@@ -807,8 +886,10 @@ function onAllAddresses(entry: unknown): unknown {
  * stays as it is. With no `cloudwatch_logs` target, {@link DEFAULT_TELEMETRY_TARGET} comes next, as
  * `agentcore`, or as `agentcore_default` when a target has that name, unless the envVars of the
  * runtime turn observability off ({@link OBSERVABILITY_OFF_ENV}). With OTEL on and no
- * `cloudwatch_traces` target, {@link DEFAULT_TRACES_TARGET} comes last, as `agentcore_traces`, or
- * as `agentcore_traces_default` when a target has that name ({@link otelOn}).
+ * `cloudwatch_traces` target, {@link DEFAULT_TRACES_TARGET} comes next, as `agentcore_traces`, or
+ * as `agentcore_traces_default` when a target has that name ({@link otelOn}). With OTEL on and no
+ * target that sends to the CloudWatch metrics endpoint, {@link runtimeMetricsTarget} comes last, as
+ * `agentcore_metrics`, or as `agentcore_metrics_default` when a target has that name.
  */
 function runtimeTelemetry(
   telemetry: unknown,
@@ -882,6 +963,12 @@ function runtimeTelemetry(
       ? "agentcore_traces_default"
       : "agentcore_traces";
     result[name] = runtimeTracesTarget(context.boxVersion);
+  }
+  if (otelOn(context.runtime) && !Object.values(result).some(sendsToCloudWatchMetrics)) {
+    const name = Object.hasOwn(result, "agentcore_metrics")
+      ? "agentcore_metrics_default"
+      : "agentcore_metrics";
+    result[name] = runtimeMetricsTarget(context.region);
   }
   return result;
 }

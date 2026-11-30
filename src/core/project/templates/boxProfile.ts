@@ -729,11 +729,11 @@ interface ServiceOtelVariable {
 
 /**
  * The variables that set up the ADOT SDK of an agent with OTEL on, in the order that the agent
- * gets them. Each string is a fixed value that box needs: spans and logs over OTLP to the box's own
- * receiver (box sets each `OTEL_EXPORTER_OTLP_*`), and no metrics, which no default target of box
- * takes. Each {@link ServiceOtelVariable} has the value that AgentCore Runtime sets, as for an agent
- * outside a box: the AWS distro and its configurator, the agent observability mode, and no span
- * for each health check of the Runtime.
+ * gets them. Each string is a fixed value that box needs: spans, logs, and metrics over OTLP to the
+ * box's own receiver (box sets each `OTEL_EXPORTER_OTLP_*`). The default metrics target of the
+ * Runtime profile sends the metrics on to CloudWatch. Each {@link ServiceOtelVariable} has the value
+ * that AgentCore Runtime sets, as for an agent outside a box: the AWS distro and its configurator,
+ * the agent observability mode, and no span for each health check of the Runtime.
  */
 const AGENT_OTEL_ENV: Readonly<Record<string, string | ServiceOtelVariable>> = {
   OTEL_PYTHON_DISTRO: {
@@ -753,7 +753,7 @@ const AGENT_OTEL_ENV: Readonly<Record<string, string | ServiceOtelVariable>> = {
   },
   OTEL_TRACES_EXPORTER: "otlp",
   OTEL_LOGS_EXPORTER: "otlp",
-  OTEL_METRICS_EXPORTER: "none",
+  OTEL_METRICS_EXPORTER: "otlp",
   OTEL_PYTHON_EXCLUDED_URLS: {
     input: "python_excluded_urls",
     description: "The URL paths that Python auto-instrumentation does not trace.",

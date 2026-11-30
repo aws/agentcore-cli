@@ -1666,6 +1666,12 @@ describe("build with OTEL on, as create writes a box runtime", () => {
     Action: ["xray:PutSpans", "xray:PutTraceSegments"],
     Resource: "*",
   };
+  const PUT_METRIC_DATA = {
+    Sid: "BoxTelemetryToCloudWatchMetrics",
+    Effect: "Allow",
+    Action: ["cloudwatch:PutMetricData"],
+    Resource: "*",
+  };
   // The pinned box names the log group and stream of its spans (strands-agents/box#629, 0.3.2).
   const DEFAULT_TRACES = {
     kind: "cloudwatch_traces",
@@ -1696,7 +1702,7 @@ describe("build with OTEL on, as create writes a box runtime", () => {
     },
   );
 
-  test("starts the agent under opentelemetry-instrument, sets up its ADOT SDK, and sends its spans to X-Ray with the grant", async () => {
+  test("starts the agent under opentelemetry-instrument, sets up its ADOT SDK, and sends its spans to X-Ray and its metrics to CloudWatch with the grants", async () => {
     const { manager, root } = await strandsProject();
     expect(JSON.parse(await text(root, SPEC)).runtimes[0].instrumentation).toBeUndefined();
 
@@ -1713,9 +1719,20 @@ describe("build with OTEL on, as create writes a box runtime", () => {
     expect(pack.agent.env).toMatchObject({
       OTEL_PYTHON_DISTRO: "${{ inputs.otel.python_distro }}",
       OTEL_TRACES_EXPORTER: "otlp",
+      OTEL_METRICS_EXPORTER: "otlp",
       OTEL_RESOURCE_ATTRIBUTES: "${{ inputs.runtime.resource_attributes }}",
     });
-    expect(JSON.parse(await text(root, TELEMETRY_POLICY)).Statement).toEqual([X_RAY]);
+    expect((profile.telemetry as Record<string, unknown>).agentcore_metrics).toEqual({
+      kind: "otlp",
+      destination: "https://monitoring.${{ inputs.aws.region }}.amazonaws.com",
+      accepts: ["metrics"],
+      include: ["metrics"],
+      secret: { ref: "aws://" },
+    });
+    expect(JSON.parse(await text(root, TELEMETRY_POLICY)).Statement).toEqual([
+      X_RAY,
+      PUT_METRIC_DATA,
+    ]);
     expect(JSON.parse(await text(root, SPEC)).runtimes[0].additionalPolicies).toEqual([
       "../../agentcore/box-telemetry-policy-agent_python_strands.json",
     ]);
@@ -1734,6 +1751,7 @@ describe("build with OTEL on, as create writes a box runtime", () => {
     const profile = await runtimeProfile(root);
     expect(JSON.stringify(profile.agent)).not.toContain("opentelemetry-instrument");
     expect(profile.telemetry).not.toHaveProperty("agentcore_traces");
+    expect(profile.telemetry).not.toHaveProperty("agentcore_metrics");
     const pack = parse(await text(root, PACK)) as { agent: { env: Record<string, string> } };
     expect(Object.keys(pack.agent.env)).toEqual([
       "AWS_EXECUTION_ENV",
@@ -1741,6 +1759,21 @@ describe("build with OTEL on, as create writes a box runtime", () => {
       "MEMORY_AGENT_PYTHON_STRANDSMEMORY_ID",
     ]);
     expect(existsSync(path(root, TELEMETRY_POLICY))).toBe(false);
+  });
+
+  test("removes the metrics target and its grant on the next build when enableOtel turns false", async () => {
+    const { manager, root } = await strandsProject();
+    await build(manager, root);
+    expect(JSON.parse(await text(root, TELEMETRY_POLICY)).Statement).toContainEqual(
+      PUT_METRIC_DATA,
+    );
+
+    await setOtel(root, false);
+    await build(manager, root);
+
+    expect((await runtimeProfile(root)).telemetry).not.toHaveProperty("agentcore_metrics");
+    expect(existsSync(path(root, TELEMETRY_POLICY))).toBe(false);
+    expect(JSON.parse(await text(root, SPEC)).runtimes[0].additionalPolicies).toBeUndefined();
   });
 
   test("changes nothing on a second build", async () => {
