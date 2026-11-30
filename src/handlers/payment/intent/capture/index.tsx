@@ -9,6 +9,7 @@ import {
   intentIdFlag,
   PaymentIntentSources,
   PaymentIntentAmountSchema,
+  ClientTokenSchema,
 } from "../input";
 
 export const createCapturePaymentIntentHandler = (core: Core, io: AppIO) =>
@@ -26,8 +27,8 @@ export const createCapturePaymentIntentHandler = (core: Core, io: AppIO) =>
       ),
       flag(
         "client-token",
-        "caller-owned capture token; reuse on retries, new token requests a new capture",
-        z.string().refine((value) => value.trim().length > 0, "must not be blank"),
+        "caller-owned capture token (33-256 letters, digits or hyphens); reuse on retries, new token requests a new capture",
+        ClientTokenSchema,
         { sensitive: true },
       ),
     ],

@@ -10,6 +10,7 @@ import {
   CDK_FEATURE_RELEASES,
   MINIMUM_COMPATIBLE_CDK_VERSION,
 } from "./compatibility";
+import type { ProjectSpec } from "../../../../projectSchemas/project";
 
 const tempDirectories: string[] = [];
 
@@ -86,6 +87,22 @@ describe("assertCdkFeatureSupport", () => {
     return directory;
   }
 
+  test("detects payment vendor support from the package's payment schemas", async () => {
+    const payments =
+      "exports.PaymentProviderSchema = { safeParse: () => ({ success: true }) };" +
+      "exports.PaymentConnectorSchema = { safeParse: () => ({ success: true }) };";
+    const features = [
+      "merchant payment credentials (Stripe, PayPal, Amazon Pay)",
+      "AwsBilling payment connectors",
+    ] as const;
+    await expect(
+      assertCdkFeatureSupport(await cdkPackage(payments), features),
+    ).resolves.toBeUndefined();
+    await expect(assertCdkFeatureSupport(await cdkPackage(""), features)).rejects.toThrow(
+      `@aws/agentcore-cdk ${CDK_FEATURE_RELEASES["AwsBilling payment connectors"]} or newer`,
+    );
+  });
+
   test("accepts a package that supports every feature the project uses", async () => {
     const directory = await cdkPackage(CONTAINER_LOCAL + CONTAINER_URI);
     await expect(
@@ -142,6 +159,8 @@ describe("assertCdkFeatureSupport", () => {
     expect(CDK_FEATURE_RELEASES).toEqual({
       ContainerLocal: "1.2.0",
       "Runtime containerUri": "1.3.0",
+      "merchant payment credentials (Stripe, PayPal, Amazon Pay)": "1.4.0",
+      "AwsBilling payment connectors": "1.4.0",
     });
   });
 
@@ -247,6 +266,20 @@ describe("cdkFeaturesFor", () => {
     expect(cdkFeaturesFor({ "runtime/a": "ContainerUri", "harness/h": "ContainerLocal" })).toEqual([
       "ContainerLocal",
       "Runtime containerUri",
+    ]);
+  });
+  test("derives payment features from merchant credentials and AwsBilling connectors", () => {
+    const credential = (provider: "CoinbaseCDP" | "Stripe") =>
+      ({ authorizerType: "PaymentCredentialProvider", name: "pay", provider }) as const;
+    const awsBilling = [
+      { name: "billing", connectors: [{ name: "aws", provider: "AwsBilling" }] },
+    ] as unknown as ProjectSpec["payments"];
+    expect(cdkFeaturesFor({}, { credentials: [credential("CoinbaseCDP")] })).toEqual([]);
+    expect(
+      cdkFeaturesFor({}, { credentials: [credential("Stripe")], payments: awsBilling }),
+    ).toEqual([
+      "merchant payment credentials (Stripe, PayPal, Amazon Pay)",
+      "AwsBilling payment connectors",
     ]);
   });
 });

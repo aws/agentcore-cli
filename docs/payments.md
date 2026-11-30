@@ -70,10 +70,9 @@ secret rotation and external reference updates remain supported. Missing source 
 assumed to mean `MANAGED`; Identity validates those updates. Inline secret values use the service's
 managed default without requiring the external-secrets feature; external references still require it.
 
-Rollback removes only providers whose create call succeeded, including a successful response that
-fails local validation. A rejected or interrupted create does not prove ownership: the CLI leaves
-that provider name alone and reports that its ownership and state need verification before retry or
-removal. Providers successfully created earlier in the failed deployment are still rolled back.
+When a deployment fails, rollback deletes every provider that deployment tried to create, newest
+first. That includes a provider whose create call failed, because a failed or interrupted call can
+still have created it; a provider that is not found is skipped. A provider that cannot be deleted is reported, and the next deploy of the target adopts it.
 Existing providers are never deleted by rollback, and their successful updates are not restored.
 The CLI never creates or deletes customer-owned external secrets.
 
@@ -139,7 +138,8 @@ capture-amount objects accept inline JSON, `file://...` or `-`. Errors and debug
 sensitive input contents. Successful JSON output can contain approval URLs and partner secrets;
 deliver it only to the intended application/UI.
 
-Capture requires a caller-owned, nonblank `--client-token` and preserves it unchanged. Store and
+Capture requires a caller-owned `--client-token`: 33 to 256 letters, digits or hyphens, such as a
+UUID. The CLI rejects any other token before calling AWS and sends a valid one unchanged. Store and
 reuse that token for retries of the same capture; a new token requests another capture. Omitting
 `--capture-amount` requests the remaining authorization. Other mutations accept an optional
 `--client-token`. There is no `complete` or intent `list` command.
@@ -194,9 +194,8 @@ later. Connector deployment also requires the CloudFormation properties for the 
 vended `@aws/agentcore-cdk` that supports them; SDK model availability alone does not provide
 those.
 
-Run `bun test src/core/payment.contract.test.ts` to verify
-actual serialization/deserialization, including Amazon Pay NA/EU and EUR pending captures.
-For deployed read/ownership acceptance, create a sandbox intent through the SDK and set:
+Run `bun test src/handlers/payment` to verify the request each command sends and the response it
+renders. For deployed read/ownership acceptance, create a sandbox intent through the SDK and set:
 
 - `PAYMENT_TEST_MANAGER_ID`, `PAYMENT_TEST_INTENT_ID`, `PAYMENT_TEST_USER_ID`
 - `PAYMENT_TEST_OTHER_USER_ID` (a distinct buyer)

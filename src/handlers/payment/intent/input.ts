@@ -24,13 +24,14 @@ export class PaymentIntentScope {
   }
 }
 export const intentIdFlag = flag("intent-id", "the payment intent ID", nonempty);
+// The service's clientToken shape; checked locally so a bad token fails before any request.
+export const ClientTokenSchema = z
+  .string()
+  .regex(/^[A-Za-z0-9-]{33,256}$/, "must be 33-256 letters, digits or hyphens");
 export const optionalClientTokenFlag = flag(
   "client-token",
-  "idempotency token; reuse for the same operation",
-  z
-    .string()
-    .refine((value) => value.trim().length > 0, "must not be blank")
-    .optional(),
+  "idempotency token (33-256 letters, digits or hyphens); reuse for the same operation",
+  ClientTokenSchema.optional(),
   { sensitive: true },
 );
 export const PaymentIntentAmountSchema = z.strictObject({

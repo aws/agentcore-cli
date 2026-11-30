@@ -141,7 +141,7 @@ test.each(leaves)(
       partnerIntentData: { nested: { clientSecret: "sensitive-result" } },
     };
     const app = setup(response);
-    const token = " caller-owned-token ";
+    const token = "9467ced1-60fd-4e48-8494-40bfa473d648";
     await app.run([leaf, ...scope, ...args, "--agent-name", "agent", "--client-token", token]);
     expect(app.data.mock.calls[0]![0].constructor.name).toBe(command);
     expect(app.data.mock.calls[0]![0].input).toEqual({
@@ -158,21 +158,38 @@ test.each(leaves)("%s requires explicit buyer before AWS", async ({ leaf, args }
   for (const user of [[], ["--user-id", "   "]]) {
     const app = setup();
     await expect(
-      app.run([leaf, "--manager-id", managerId, ...args, "--client-token", "stable", ...user]),
+      app.run([
+        leaf,
+        "--manager-id",
+        managerId,
+        ...args,
+        "--client-token",
+        "9467ced1-60fd-4e48-8494-40bfa473d648",
+        ...user,
+      ]),
     ).rejects.toThrow();
     expect(app.control).not.toHaveBeenCalled();
     expect(app.data).not.toHaveBeenCalled();
   }
 });
+test.each(leaves)("%s rejects a malformed client token before AWS", async ({ leaf, args }) => {
+  for (const token of ["too-short", `${"a".repeat(32)} `, "a".repeat(257)]) {
+    const app = setup();
+    await expect(app.run([leaf, ...scope, ...args, "--client-token", token])).rejects.toThrow(
+      "33-256 letters, digits or hyphens",
+    );
+    expect(app.control).not.toHaveBeenCalled();
+  }
+});
 test.each(leaves)("%s retains IAM-only manager boundary", async ({ leaf, args }) => {
   const app = setup({}, "CUSTOM_JWT");
-  await expect(app.run([leaf, ...scope, ...args, "--client-token", "stable"])).rejects.toThrow(
-    "CUSTOM_JWT",
-  );
+  await expect(
+    app.run([leaf, ...scope, ...args, "--client-token", "9467ced1-60fd-4e48-8494-40bfa473d648"]),
+  ).rejects.toThrow("CUSTOM_JWT");
   expect(app.data).not.toHaveBeenCalled();
 });
 test("capture requires caller token before AWS, omits amount for remainder, and replays exact token", async () => {
-  for (const token of [[], ["--client-token", "   "]]) {
+  for (const token of [[], ["--client-token", "   "], ["--client-token", "too-short"]]) {
     const app = setup();
     await expect(
       app.run(["capture", ...scope, "--intent-id", "intent", ...token]),
@@ -181,7 +198,14 @@ test("capture requires caller token before AWS, omits amount for remainder, and 
   }
   const app = setup();
   for (let i = 0; i < 2; i++)
-    await app.run(["capture", ...scope, "--intent-id", "intent", "--client-token", "same-capture"]);
+    await app.run([
+      "capture",
+      ...scope,
+      "--intent-id",
+      "intent",
+      "--client-token",
+      "9467ced1-60fd-4e48-8494-40bfa473d648",
+    ]);
   expect(app.data.mock.calls[0]![0].input).toEqual(app.data.mock.calls[1]![0].input);
   expect(app.data.mock.calls[0]![0].input).not.toHaveProperty("captureAmount");
   await expect(
@@ -328,7 +352,7 @@ test.each([
     );
     const error = await app
       .run(
-        [leaf, ...scope, ...args, "--client-token", "stable"].filter(
+        [leaf, ...scope, ...args, "--client-token", "9467ced1-60fd-4e48-8494-40bfa473d648"].filter(
           (value, index, values) => leaf !== "get" || index < values.length - 2,
         ),
       )
@@ -354,7 +378,7 @@ test("debug logging redacts checkout, callback sources and tokens", async () => 
     "--checkout-details",
     JSON.stringify({ ...checkout, referenceId: "sensitive-checkout-reference" }),
     "--client-token",
-    "sensitive-token",
+    "sensitive-token-0000000000000000000000",
   ]);
   const loggedCheckout = JSON.stringify(checkoutApp.logs);
   expect(loggedCheckout).toContain("[REDACTED]");
