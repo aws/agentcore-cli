@@ -31,15 +31,13 @@ Linux arm64 runner (`ubuntu-24.04-arm`) have one: each installs the box that
 `src/core/project/backends/boxRelease.json` pins. `create` also installs the agent's dependencies
 and the CDK app's, which `dev` and `deploy` use, so the tests don't pass `--skip-install`.
 
-The tests that deploy also need `AGENTCORE_E2E_BOX_CDK`: the pinned `@aws/agentcore-cdk` release
-cannot deploy a Box project yet. Set it to an `@aws/agentcore-cdk` version or a `file:` tarball
-that can, for example one packed from the `box-integration` branch of
+The tests that deploy also need `AGENTCORE_E2E_BOX_CDK`: an `@aws/agentcore-cdk` version, or a
+`file:` tarball, that deploys Box projects, which every release since 1.5.0 does. The tests install
+it in the `agentcore/cdk` of each Box project that deploys. Without it, they skip. In CI, the macOS
+and Linux arm64 runners set it to the version that `src/assets/cdk/package.json` pins. To test an
+unreleased build, pack one from
 [agentcore-l3-cdk-constructs](https://github.com/aws/agentcore-l3-cdk-constructs) with
-`npm run build && npm pack --ignore-scripts`. The tests install it in the `agentcore/cdk` of each
-Box project that deploys. Without it, they skip. In CI, the macOS and Linux arm64 runners set it to
-a tarball they build from agentcore-l3-cdk-constructs at the workflow's `l3Ref` input (default
-`box-integration`), checked out with a read-only token from the repository's GitHub App. Remove
-those steps once a released `@aws/agentcore-cdk` deploys Box projects and the pin is bumped. CI
+`npm run build && npm pack --ignore-scripts` and set `AGENTCORE_E2E_BOX_CDK=file:<tarball>`. CI
 also skips `agent_python_langchain_box` in the deploy tests: its AgentCore Runtime logs hold
 OpenTelemetry's `Failed to detach context` at ERROR level, which the log check refuses.
 
@@ -51,7 +49,7 @@ listens on the protocol's fixed port (8080, 8000 or 9000), so the `dev` tests ru
 and need those ports free:
 
 ```sh
-AGENTCORE_E2E_BOX_CDK=file:/path/to/aws-agentcore-cdk-1.1.0.tgz bun run test:e2e -- --tagsFilter='box'
+AGENTCORE_E2E_BOX_CDK=1.5.0 bun run test:e2e -- --tagsFilter='box'
 ```
 
 That runs each Box template on its default Python. The CodeZip box template on Python 3.10 to 3.13

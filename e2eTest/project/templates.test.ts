@@ -1506,7 +1506,7 @@ async function createTemplateProject(
     await writeFile(specPath, `${JSON.stringify(spec, null, 2)}\n`);
   }
   if (deploys && runtime.box && BOX_CDK) {
-    // The pinned @aws/agentcore-cdk cannot deploy a Box project yet; use the opted-in build.
+    // Install the opted-in @aws/agentcore-cdk: in CI the pinned release, else one under test.
     const installed = await runCommand(
       "npm",
       ["install", "--no-audit", "--no-fund", `@aws/agentcore-cdk@${BOX_CDK}`],
