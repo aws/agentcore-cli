@@ -4,17 +4,18 @@ import type { TomlTable } from "../project/runtimeProfile/types";
 import { otelEnvVars } from "./otel/collector";
 
 /**
- * The box profile that `agentcore dev` runs when it collects traces: the runtime's local box profile
- * plus what sends the agent's spans and logs, and box's own records, to dev's OTEL collector. Dev
- * writes it only into git-ignored folders, so the committed profile does not change.
+ * The box profile that `agentcore dev` runs: the runtime's local box profile, with the changes
+ * below. Dev writes it only into git-ignored folders, so the committed profile does not change. For
+ * CodeZip, dev runs it each time, with the collector off too (boxDevNamedProfile), so that box never
+ * binds the local profile's name to the local profile.
  *
- * | Change | Value |
- * | --- | --- |
- * | `[telemetry.agentcore_dev]` | an `otlp` target to the collector, for traces and logs, with no secret |
- * | `[agent.env]` | the OTEL variables that dev gives an agent outside a box, except every `OTEL_EXPORTER_OTLP_*` variable, which box owns and sets to its own receiver |
- * | `[agent.env] PYTHONPATH` | CodeZip, when the venv has it: the OTEL auto-instrumentation folder of the venv first, so that each Python process of the agent is instrumented, and uvicorn's reload still works |
- * | `[agent] command` | container: the venv's Python starts under `opentelemetry-instrument`, without `--reload`, because the image holds no live code |
- * | `[profile] name` | CodeZip: the local profile's name with `-dev` (boxDevProfileName), because box binds a name to the one profile file that runs it, and build and deploy show the local profile under its own name |
+ * | Change | When | Value |
+ * | --- | --- | --- |
+ * | `[profile] name` | CodeZip, always | the local profile's name with `-dev` (boxDevProfileName), because box binds a name to the one profile file that runs it, and build and deploy show the local profile, or a copy of it for another region, under its own name |
+ * | `[telemetry.agentcore_dev]` | the collector on | an `otlp` target to the collector, for traces and logs, with no secret |
+ * | `[agent.env]` | the collector on | the OTEL variables that dev gives an agent outside a box, except every `OTEL_EXPORTER_OTLP_*` variable, which box owns and sets to its own receiver |
+ * | `[agent.env] PYTHONPATH` | the collector on, CodeZip, when the venv has it | the OTEL auto-instrumentation folder of the venv first, so that each Python process of the agent is instrumented, and uvicorn's reload still works |
+ * | `[agent] command` | the collector on, container | the venv's Python starts under `opentelemetry-instrument`, without `--reload`, because the image holds no live code |
  */
 
 /** The git-ignored folder, from the project root, that holds the dev-time box profile of each agent. */
@@ -113,11 +114,26 @@ export function boxDevTelemetryProfile(
   }
   agent.env = env;
   profile.agent = agent;
+  if (options.ownName) renameForDev(profile);
+  return { text: stringifyToml(profile), agentInstrumented };
+}
+
+/**
+ * The dev-time profile of `profileText`, a CodeZip runtime's local box profile, when dev collects
+ * no traces: the local profile with only its own `[profile] name` (boxDevProfileName).
+ */
+export function boxDevNamedProfile(profileText: string): string {
+  const profile = parseToml(profileText) as TomlTable;
+  renameForDev(profile);
+  return stringifyToml(profile);
+}
+
+/** Gives `profile` the dev-time name of its `[profile] name`, when it declares one. */
+function renameForDev(profile: TomlTable): void {
   const declared = table(profile.profile);
-  if (options.ownName && typeof declared.name === "string") {
+  if (typeof declared.name === "string") {
     profile.profile = { ...declared, name: boxDevProfileName(declared.name) };
   }
-  return { text: stringifyToml(profile), agentInstrumented };
 }
 
 /**

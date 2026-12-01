@@ -161,26 +161,27 @@ describe("BoxDevRunner", () => {
     expect(fallbackRuns).toHaveLength(1);
   });
 
-  test("runs the agent's box profile from the runtime's code folder", async () => {
+  test("runs a dev-time copy of the agent's box profile from the runtime's code folder", async () => {
     const { projectRoot, calls, fallbackRuns, runner } = await scene(true);
 
     const events = await collect(runner.run({ ...input(projectRoot), env: {} }));
 
     expect(calls.map(({ command }) => command)).toEqual([
-      ["box", "run", "../../.box/agent/local/profile.toml", "--no-banner"],
+      ["box", "run", "../../agentcore/.cli/box-dev/agent/profile.toml", "--no-banner"],
     ]);
     expect(calls[0]!.options.cwd).toBe(join(projectRoot, "app", "agent"));
     expect(fallbackRuns).toEqual([]);
     expect(events).toEqual([
       {
         type: "status",
-        message: "Starting the agent in a box (box run ../../.box/agent/local/profile.toml)",
+        message:
+          "Starting the agent in a box (box run ../../agentcore/.cli/box-dev/agent/profile.toml)",
       },
       { type: "stdout", line: "Uvicorn running" },
     ]);
   });
 
-  test("runs each runtime with the box profile of that runtime", async () => {
+  test("runs each runtime with a dev-time copy of the box profile of that runtime", async () => {
     const { projectRoot, calls, fallbackRuns, runner } = await scene(true);
     await profile(projectRoot, "second");
 
@@ -188,8 +189,8 @@ describe("BoxDevRunner", () => {
     await collect(runner.run({ ...input(projectRoot), env: {} }));
 
     expect(calls.map(({ command }) => command[2])).toEqual([
-      "../../.box/second/local/profile.toml",
-      "../../.box/agent/local/profile.toml",
+      "../../agentcore/.cli/box-dev/second/profile.toml",
+      "../../agentcore/.cli/box-dev/agent/profile.toml",
     ]);
     expect(calls.map(({ options }) => options.cwd)).toEqual([
       join(projectRoot, "app", "second"),
@@ -210,11 +211,13 @@ describe("BoxDevRunner", () => {
       .filter((line) => !line.startsWith("#"))
       .join("\n");
     const { projectRoot, calls, runner } = await scene(true, true, { profile: noComments });
+    // create writes the policy file the profile names; dev copies it beside its dev-time copy.
+    await writeFile(join(projectRoot, ".box", "agent", "local", "aws-metadata-block.dw"), "");
 
     await collect(runner.run({ ...input(projectRoot), env: {} }));
 
     expect(calls.map(({ command }) => command)).toEqual([
-      ["box", "run", "../../.box/agent/local/profile.toml", "--no-banner"],
+      ["box", "run", "../../agentcore/.cli/box-dev/agent/profile.toml", "--no-banner"],
     ]);
     expect(calls[0]!.options.cwd).toBe(join(projectRoot, "app", "agent"));
   });
@@ -523,28 +526,146 @@ describe("BoxDevRunner", () => {
     expect(dev.agent.env.PYTHONPATH).toBeUndefined();
   });
 
-  test("runs the local profile, with no dev-time profile, when the runtime turns observability off", async () => {
-    const { projectRoot, calls, runner, found } = await scene(true, true, { sitecustomize: true });
-    const off = input(projectRoot);
-    off.runtime = {
-      ...off.runtime,
-      envVars: [{ name: "DISABLE_ADOT_OBSERVABILITY", value: "true" }],
-    } as ProjectRuntime;
+  describe("with dev's collector off", () => {
+    const NAMED = `${PROFILE}\n[profile]\nname = "Demo-agent"\n`;
 
-    await collect(runner.run(off));
+    /** The dev-time profile that dev wrote for `agent`, parsed. */
+    function devProfile(projectRoot: string): Record<string, any> {
+      return parse(
+        readFileSync(
+          join(projectRoot, "agentcore", ".cli", "box-dev", "agent", "profile.toml"),
+          "utf8",
+        ),
+      ) as Record<string, any>;
+    }
 
-    expect(calls[0]!.command[2]).toBe("../../.box/agent/local/profile.toml");
-    expect(found).toEqual([]);
-    expect(existsSync(join(projectRoot, "agentcore", ".cli", "box-dev"))).toBe(false);
+    async function expectNamedCopyOnly(
+      projectRoot: string,
+      calls: { command: string[] }[],
+      found: string[][],
+    ): Promise<void> {
+      expect(calls[0]!.command[2]).toBe("../../agentcore/.cli/box-dev/agent/profile.toml");
+      expect(found).toEqual([]);
+      const dev = devProfile(projectRoot);
+      expect(dev.profile.name).toBe("Demo-agent-dev");
+      expect(dev.telemetry).toBeUndefined();
+      expect(dev.agent?.env?.OTEL_TRACES_EXPORTER).toBeUndefined();
+      const local = parse(
+        readFileSync(join(projectRoot, ".box", "agent", "local", "profile.toml"), "utf8"),
+      ) as Record<string, any>;
+      expect(local.profile.name).toBe("Demo-agent");
+    }
+
+    test("runs a dev-time copy under a name of its own, with no collector target, when the runtime turns observability off", async () => {
+      const { projectRoot, calls, runner, found } = await scene(true, true, {
+        sitecustomize: true,
+        profile: NAMED,
+      });
+      const off = input(projectRoot);
+      off.runtime = {
+        ...off.runtime,
+        envVars: [{ name: "DISABLE_ADOT_OBSERVABILITY", value: "true" }],
+      } as ProjectRuntime;
+
+      await collect(runner.run(off));
+
+      await expectNamedCopyOnly(projectRoot, calls, found);
+    });
+
+    test("runs a dev-time copy under a name of its own when dev passes no collector endpoint", async () => {
+      const { projectRoot, calls, runner, found } = await scene(true, true, {
+        sitecustomize: true,
+        profile: NAMED,
+      });
+
+      await collect(runner.run({ ...input(projectRoot), env: {} }));
+
+      await expectNamedCopyOnly(projectRoot, calls, found);
+    });
+
+    test("runs a dev-time copy under a name of its own when the runtime sets enableOtel to false", async () => {
+      // With enableOtel false, dev starts no collector for the runtime and passes no endpoint.
+      const { projectRoot, calls, runner, found } = await scene(true, true, {
+        sitecustomize: true,
+        profile: NAMED,
+      });
+      const off = { ...input(projectRoot), env: {} };
+      off.runtime = { ...off.runtime, instrumentation: { enableOtel: false } } as ProjectRuntime;
+
+      await collect(runner.run(off));
+
+      await expectNamedCopyOnly(projectRoot, calls, found);
+    });
+
+    test("copies each policy file the local profile names beside the dev-time copy", async () => {
+      const { projectRoot, runner } = await scene(true, true, {
+        profile: `policies = ["policy.dw"]\n${NAMED}`,
+      });
+      await writeFile(join(projectRoot, ".box", "agent", "local", "policy.dw"), "// rules\n");
+
+      await collect(runner.run({ ...input(projectRoot), env: {} }));
+
+      expect(
+        readFileSync(
+          join(projectRoot, "agentcore", ".cli", "box-dev", "agent", "policy.dw"),
+          "utf8",
+        ),
+      ).toBe("// rules\n");
+      expect(devProfile(projectRoot).policies).toEqual(["policy.dw"]);
+    });
   });
 
-  test("runs the local profile when dev passes no collector endpoint", async () => {
-    const { projectRoot, calls, runner, found } = await scene(true, true, { sitecustomize: true });
+  describe("with box's record of the local profile's name", () => {
+    const NAMED = `${PROFILE}\n[profile]\nname = "Demo-agent"\n`;
 
-    await collect(runner.run({ ...input(projectRoot), env: {} }));
+    async function recordOf(boxHome: string, name: string, owner: string): Promise<void> {
+      await mkdir(join(boxHome, "storage", name), { recursive: true });
+      await writeFile(join(boxHome, "storage", name, ".profile-source"), `${owner}\n`);
+    }
 
-    expect(calls[0]!.command[2]).toBe("../../.box/agent/local/profile.toml");
-    expect(found).toEqual([]);
+    test("says that box bound the name to the local profile, and leaves the record", async () => {
+      const boxHome = await temp("agentcore-box-home-");
+      const { projectRoot, runner } = await scene(true, true, {
+        profile: NAMED,
+        processEnv: { BOX_HOME: boxHome },
+      });
+      const local = join(projectRoot, ".box", "agent", "local", "profile.toml");
+      await recordOf(boxHome, "Demo-agent", local);
+
+      const events = await collect(runner.run({ ...input(projectRoot), env: {} }));
+
+      const record = join(boxHome, "storage", "Demo-agent", ".profile-source");
+      expect(events).toContainEqual({
+        type: "status",
+        message:
+          'Box has bound the profile name "Demo-agent" to .box/agent/local/profile.toml, because ' +
+          'box ran that file. Dev runs its own copy as "Demo-agent-dev", but box refuses build\'s ' +
+          "copy of the profile for a region other than the profile's Bedrock region. To build for " +
+          `another region, remove ${record}, Box's record of that name.`,
+      });
+      expect(readFileSync(record, "utf8")).toBe(`${local}\n`);
+    });
+
+    test("says nothing when the record holds another file, or there is no record", async () => {
+      const boxHome = await temp("agentcore-box-home-");
+      const { projectRoot, runner } = await scene(true, true, {
+        profile: NAMED,
+        processEnv: { BOX_HOME: boxHome },
+      });
+      await recordOf(boxHome, "Demo-agent", "/elsewhere/profile.toml");
+
+      const other = await collect(runner.run({ ...input(projectRoot), env: {} }));
+      await rm(join(boxHome, "storage"), { recursive: true, force: true });
+      const none = await collect(runner.run({ ...input(projectRoot), env: {} }));
+
+      for (const events of [other, none]) {
+        expect(
+          events.some(
+            (event) => event.type === "status" && event.message.startsWith("Box has bound"),
+          ),
+        ).toBe(false);
+      }
+    });
   });
 
   test("runs a runtime the usual way when it has no box profile of its own", async () => {
