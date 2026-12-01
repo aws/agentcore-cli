@@ -1012,7 +1012,10 @@ describe("build writes the Box network of the box profile", () => {
 });
 
 describe("build routes the other gateways of the project for the boxed agent", () => {
-  /** Adds the gateway `tools` without boundRuntime, as `agentcore add gateway` writes it. */
+  /**
+   * Adds the gateway `tools` without boundRuntime and with no target, as
+   * `agentcore add gateway --authorizer-type AWS_IAM` writes it.
+   */
   async function addToolsGateway(root: string) {
     const spec = JSON.parse(await text(root, SPEC));
     spec.agentCoreGateways.push({
@@ -1354,6 +1357,171 @@ describe("build routes the other gateways of the project for the boxed agent", (
         "passthrough.gateway. Update @aws/agentcore-cdk in agentcore/cdk/package.json to a " +
         "version that accepts it, then build again.",
     ]);
+  });
+
+  describe("by the kinds of the gateway's targets", () => {
+    const API = {
+      name: "api",
+      targetType: "passthrough",
+      passthrough: { endpoint: "https://api.example.com", protocolType: "CUSTOM" },
+    };
+    const SEARCH = {
+      name: "search",
+      targetType: "mcpServer",
+      endpoint: "https://search.example.com/mcp",
+    };
+    const ONLY_HTTP =
+      "the gateway 'tools' has only the HTTP target 'api', so build adds no route to it: box " +
+      "routes a gateway of the project as an MCP server, and refuses each POST to it that is " +
+      "not an MCP message. A boxed agent on AgentCore Runtime cannot call HTTP targets yet";
+
+    async function addTarget(manager: FsProjectManager, root: string, target: object) {
+      const project = (await manager.resolve({ filePath: root })) as Project;
+      return drain(
+        manager.addResource(project, {
+          resourceType: "gateway-target",
+          gatewayName: "tools",
+          resourceConfig: target,
+        } as unknown as Parameters<FsProjectManager["addResource"]>[1]),
+      );
+    }
+
+    test("add gateway-target gives a notice for an HTTP target of a gateway with no other target, and build adds no route to it", async () => {
+      const { manager, root } = await strandsProject({ acceptsPassthroughGateway: true });
+      await addToolsGateway(root);
+
+      const added = await addTarget(manager, root, API);
+      const built = await build(manager, root);
+
+      expect(added.warnings).toEqual([ONLY_HTTP]);
+      expect(built.warnings.filter((warning) => warning.includes("'tools'"))).toEqual([]);
+      expect(await targetNames(root)).not.toContain("egress-gateway-tools");
+      expect((await runtimeProfile(root)).mcp).toBeUndefined();
+    });
+
+    test("add gateway-target names the HTTP targets of a gateway that keeps its route for its MCP tools", async () => {
+      const { manager, root } = await strandsProject({ acceptsPassthroughGateway: true });
+      await addToolsGateway(root);
+      const mcp = await addTarget(manager, root, SEARCH);
+
+      const added = await addTarget(manager, root, API);
+      await build(manager, root);
+
+      expect(mcp.warnings).toEqual([]);
+      expect(added.warnings).toEqual([
+        "a boxed agent on AgentCore Runtime can call the MCP tools of the gateway 'tools', but " +
+          "cannot POST to its HTTP target 'api': box routes a gateway of the project as an MCP " +
+          "server, and refuses each POST to it that is not an MCP message. HTTP targets are not " +
+          "supported yet",
+      ]);
+      expect(await targetNames(root)).toContain("egress-gateway-tools");
+      expect((await runtimeProfile(root)).mcp).toHaveProperty("tools");
+    });
+
+    test("add gateway-target gives no notice for an MCP target, and build gives the gateway its route again", async () => {
+      const { manager, root } = await strandsProject({ acceptsPassthroughGateway: true });
+      await addToolsGateway(root);
+      await addTarget(manager, root, API);
+      await build(manager, root);
+      expect(await targetNames(root)).not.toContain("egress-gateway-tools");
+
+      const added = await addTarget(manager, root, SEARCH);
+      await build(manager, root);
+
+      expect(added.warnings).toEqual([]);
+      expect(await targetNames(root)).toContain("egress-gateway-tools");
+      expect((await runtimeProfile(root)).mcp).toHaveProperty("tools");
+    });
+
+    test("remove gateway-target gives a notice when the gateway is left with only HTTP targets", async () => {
+      const { manager, root } = await strandsProject({ acceptsPassthroughGateway: true });
+      await addToolsGateway(root);
+      await addTarget(manager, root, SEARCH);
+      await addTarget(manager, root, API);
+      const remove = async (name: string) =>
+        manager.removeResource(
+          (await manager.resolve({ filePath: root })) as Project,
+          {
+            resourceType: "gateway-target",
+            gatewayName: "tools",
+            name,
+          } as never,
+        );
+
+      const left = await remove("search");
+      const gone = await remove("api");
+
+      expect(left.notices).toEqual([ONLY_HTTP]);
+      // A gateway with no target left keeps its route, so that removal gives none.
+      expect(gone.notices).toEqual([]);
+    });
+
+    test("remove gateway-target gives no notice for a gateway that had only HTTP targets already", async () => {
+      const { manager, root } = await strandsProject({ acceptsPassthroughGateway: true });
+      await addToolsGateway(root);
+      await addTarget(manager, root, API);
+      await addTarget(manager, root, { ...API, name: "api-2" });
+
+      const removed = await manager.removeResource(
+        (await manager.resolve({ filePath: root })) as Project,
+        { resourceType: "gateway-target", gatewayName: "tools", name: "api-2" } as never,
+      );
+
+      expect(removed.notices).toEqual([]);
+    });
+
+    test("add gateway-target gives no notice when no runtime is boxed on AgentCore Runtime", async () => {
+      const { manager, root } = await strandsProject({ acceptsPassthroughGateway: true });
+      await addToolsGateway(root);
+      const spec = JSON.parse(await text(root, SPEC));
+      spec.runtimes[0].containment = "PRIVATE_VPC";
+      await writeFile(path(root, SPEC), JSON.stringify(spec, undefined, 2));
+
+      expect((await addTarget(manager, root, API)).warnings).toEqual([]);
+    });
+
+    test("build says why it removes the target of a gateway whose targets became all HTTP", async () => {
+      const { manager, root } = await strandsProject({ acceptsPassthroughGateway: true });
+      await addToolsGateway(root);
+      await build(manager, root);
+      expect(await targetNames(root)).toContain("egress-gateway-tools");
+      const spec = JSON.parse(await text(root, SPEC));
+      spec.agentCoreGateways.find(({ name }: { name: string }) => name === "tools").targets = [API];
+      await writeFile(path(root, SPEC), JSON.stringify(spec, undefined, 2));
+
+      const { steps } = await build(manager, root);
+
+      expect(await targetNames(root)).not.toContain("egress-gateway-tools");
+      expect((await runtimeProfile(root)).mcp).toBeUndefined();
+      expect(steps).toContain(
+        `removing gateway target 'egress-gateway-tools' from '${GATEWAY}': each target of the ` +
+          "gateway 'tools' is an HTTP target, which a boxed agent cannot call on AgentCore Runtime",
+      );
+    });
+
+    test("build gives the old reason for a gateway that became CUSTOM_JWT, whatever its targets", async () => {
+      const { manager, root } = await strandsProject({ acceptsPassthroughGateway: true });
+      await addToolsGateway(root);
+      await build(manager, root);
+      const spec = JSON.parse(await text(root, SPEC));
+      const tools = spec.agentCoreGateways.find(({ name }: { name: string }) => name === "tools");
+      tools.authorizerType = "CUSTOM_JWT";
+      tools.authorizerConfiguration = {
+        customJwtAuthorizer: {
+          discoveryUrl: "https://idp.example.com/.well-known/openid-configuration",
+          allowedAudience: ["agentcore"],
+        },
+      };
+      tools.targets = [API];
+      await writeFile(path(root, SPEC), JSON.stringify(spec, undefined, 2));
+
+      const { steps } = await build(manager, root);
+
+      expect(steps).toContain(
+        `removing gateway target 'egress-gateway-tools' from '${GATEWAY}': the boxed agent no ` +
+          "longer calls the gateway 'tools'",
+      );
+    });
   });
 });
 

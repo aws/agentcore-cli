@@ -244,9 +244,10 @@ export function outboundAuthFor(
         code: "UNSIGNABLE_HOST",
         reason:
           `signs requests to ${host}, the host of an AgentCore gateway, with ${secret.ref}. ` +
-          "Build signs only for the gateways of this project, and it adds the route to each of " +
-          "them on AgentCore Runtime itself, as [mcp.<gateway name>], with the host that the " +
-          "deploy gives the gateway. Remove this entry. To call a gateway, add it to this project.",
+          "Build signs only for the gateways of this project, and on AgentCore Runtime it adds " +
+          "the route itself, as [mcp.<gateway name>], to each of them that a boxed agent can " +
+          "call, with the host that the deploy gives the gateway. Remove this entry. To call a " +
+          "gateway, add it to this project.",
       };
     }
     const signing = signingService(host) ?? boxSigningOf(host);

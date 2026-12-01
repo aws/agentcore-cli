@@ -363,6 +363,7 @@ function RemoveConfirm({
             ...(shouldShowAppCodeNotice(resource.resourceType)
               ? { notes: APP_CODE_RETAINED_NOTICE }
               : {}),
+            ...((result.notices?.length ?? 0) > 0 ? { warnings: result.notices!.join("; ") } : {}),
             ...(result.removedEnvKeys.length > 0
               ? { "env removed": result.removedEnvKeys.join(", ") }
               : {}),

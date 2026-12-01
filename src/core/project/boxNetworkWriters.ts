@@ -21,7 +21,7 @@ import {
   type BoxNetworkHost,
 } from "./boxNetwork";
 import { agentCoreDataPlaneHost } from "./boxNetwork/egress";
-import { projectGatewayTargetFor } from "./boxNetwork/projectGateways";
+import { projectGatewayTargetFor, unroutedReason } from "./boxNetwork/projectGateways";
 import {
   addBoxGatewayTargets,
   BOX_BEDROCK_POLICY_FILE,
@@ -379,12 +379,17 @@ function writeGatewayTargets(spec: ProjectSpec, network: BoxNetwork): string[] {
       }
       const named = target.passthrough?.gateway;
       const at = target.passthrough?.endpoint && parseEndpoint(target.passthrough.endpoint);
+      const namedGateway = spec.agentCoreGateways.find(({ name }) => name === named);
       messages.push(
-        named !== undefined
-          ? `removing gateway target '${target.name}' from ${gatewayName}: the boxed agent no ` +
-              `longer calls the gateway '${named}'`
-          : `removing gateway target '${target.name}' from ${gatewayName}: the Box profile no ` +
-              `longer allows ${at ? hostKey(at.host, at.port) : "its host"}`,
+        named === undefined
+          ? `removing gateway target '${target.name}' from ${gatewayName}: the Box profile no ` +
+              `longer allows ${at ? hostKey(at.host, at.port) : "its host"}`
+          : namedGateway && unroutedReason(namedGateway) === "http-only"
+            ? `removing gateway target '${target.name}' from ${gatewayName}: each target of the ` +
+              `gateway '${named}' is an HTTP target, which a boxed agent cannot call on ` +
+              "AgentCore Runtime"
+            : `removing gateway target '${target.name}' from ${gatewayName}: the boxed agent no ` +
+              `longer calls the gateway '${named}'`,
       );
       continue;
     }

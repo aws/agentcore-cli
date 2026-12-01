@@ -15,6 +15,7 @@
  * | an entry whose hosts the policy denies | removed; the Box network model warns for it |
  * | an entry with no host in the Box network model | removed; the model fails the entry, and build stops |
  * | a gateway of the project that the agent calls (projectGatewaysOf) | `[mcp.<gateway>]` to the host in `<prefix>_HOST`, a backend to its target |
+ * | a gateway of the project that projectGatewaysOf leaves out (`CUSTOM_JWT`, or only HTTP targets) | nothing: for a gateway with only HTTP targets, box would refuse each POST to them, which is not an MCP message |
  *
  * A stdio `[mcp.<name>]` stays as it is: the `refusals` and `paths` rules own it.
  *

@@ -594,6 +594,8 @@ export type RemoveResourceResult = RemoveResourcesResult & {
   removedResource: RemoveResourceInput;
   /** Gateways bound to a removed runtime (each Box gateway is), removed with their targets. */
   removedGateways: RemovedGateway[];
+  /** What the removal changed that the user should know, such as a gateway that loses its route. */
+  notices?: string[];
 };
 
 /**
