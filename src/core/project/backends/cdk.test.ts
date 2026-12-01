@@ -1263,6 +1263,44 @@ describe("CdkBackend.deploy", () => {
     expect(provisioned).toBe(false);
     expect(h.commands).toHaveLength(0);
   });
+  test("refuses payment vendors an older CDK package lacks before writing any Identity provider", async () => {
+    const p = await project();
+    p.spec = ProjectSpecSchema.parse({
+      name: "example",
+      version: 2,
+      credentials: [
+        { name: "shop", authorizerType: "PaymentCredentialProvider", provider: "Stripe" },
+      ],
+      payments: [
+        {
+          name: "MyPayments",
+          connectors: [
+            { name: "Card", provider: "Stripe", credentialName: "shop" },
+            { name: "Billing", provider: "AwsBilling" },
+          ],
+        },
+      ],
+    });
+    const probed: unknown[] = [];
+    // unusedIdentity fails any provider read or write, so reaching provisioning would
+    // surface as an "unexpected Identity call" rather than this error.
+    const h = harness({
+      assertCdkFeatures: async (_directory, features) => {
+        probed.push(features);
+        throw new Error("CDK package lacks payment vendors");
+      },
+    });
+    await expect(collectDeploy(h.backend.deploy(p, deployInput()))).rejects.toThrow(
+      "lacks payment vendors",
+    );
+    expect(probed).toEqual([
+      [
+        "merchant payment credentials (Stripe, PayPal, Amazon Pay)",
+        "AwsBilling payment connectors",
+      ],
+    ]);
+    expect(h.commands).toHaveLength(0);
+  });
   test("refuses an unavailable local builder before provisioning credentials or invoking Toolkit", async () => {
     const p = await project();
     p.spec.runtimes.push(

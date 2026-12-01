@@ -8,4 +8,5 @@ export const TAGS = {
   RUNTIME: "runtime",
   // The model choices of the interactive create wizard (TUI), made through the wizard's code.
   TUI: "tui",
+  PAYMENT: "payment",
 } as const;

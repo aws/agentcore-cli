@@ -117,6 +117,8 @@ For a runtime with a build warmup hook (`hooksConfiguration.build.warmup`), dev 
 `GET /ping`, then sends the hook's `memory` and `disk` calls as platform version V2 does, and fails
 the start if either fails.
 
+See [payment checkout configuration](docs/payments.md) for merchant providers, billing connectors, and intent inspection.
+
 New payment credentials receive provider names that payment connectors can reference.
 An existing payment credential keeps the provider ARN recorded for its deployment
 target. If that ARN is incompatible with a manual connector, deploy stops before
@@ -310,6 +312,8 @@ private VPC with no internet path. It writes `"containment": "PRIVATE_VPC"` on t
   profile with it there. `agent-python-strands-box` lists it.
 
 ## Documentation
+
+- [AWS Billing connectors](docs/aws-billing.md): headless configuration and deployment prerequisites.
 
 - [Command reference](command.md): every command and flag.
 - [Harness project configuration](docs/harness-project-configuration.md): Harness YAML, prompts, tools, skills, and environment settings.

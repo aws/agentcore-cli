@@ -98,6 +98,9 @@ describe("credential schema", () => {
     );
     // The suffix must terminate the name; carrying it in the middle is fine.
     expect(credentialNameFieldSuffix("client-id-service")).toBeUndefined();
+    // Payment-only fields are caught by the collision check instead, so existing names stay valid.
+    expect(credentialNameFieldSuffix("prod-environment")).toBeUndefined();
+    expect(credentialNameFieldSuffix("stripe-restricted-key")).toBeUndefined();
   });
 
   it("derives the environment variables used by each credential type", () => {

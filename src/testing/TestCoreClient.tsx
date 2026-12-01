@@ -158,6 +158,13 @@ import type {
 import type {
   GetPaymentInstrumentResponse,
   GetPaymentInstrumentBalanceResponse,
+  CreatePaymentIntentResponse,
+  CreateBuyerApprovalUrlResponse,
+  InitiatePaymentIntentResponse,
+  AuthorizePaymentIntentResponse,
+  CapturePaymentIntentResponse,
+  CancelPaymentIntentResponse,
+  GetPaymentIntentResponse,
   GetPaymentSessionResponse,
   ListPaymentInstrumentsResponse,
   ListPaymentSessionsResponse,
@@ -1635,6 +1642,27 @@ export class TestPaymentClient implements CorePaymentClient {
     throw new Error("Unexpected payment call");
   }
   async rotatePaymentConnectorCredentials(): Promise<RotatePaymentConnectorCredentialsResponse> {
+    throw new Error("Unexpected payment call");
+  }
+  async createPaymentIntent(): Promise<CreatePaymentIntentResponse> {
+    throw new Error("Unexpected payment call");
+  }
+  async createBuyerApprovalUrl(): Promise<CreateBuyerApprovalUrlResponse> {
+    throw new Error("Unexpected payment call");
+  }
+  async initiatePaymentIntent(): Promise<InitiatePaymentIntentResponse> {
+    throw new Error("Unexpected payment call");
+  }
+  async authorizePaymentIntent(): Promise<AuthorizePaymentIntentResponse> {
+    throw new Error("Unexpected payment call");
+  }
+  async capturePaymentIntent(): Promise<CapturePaymentIntentResponse> {
+    throw new Error("Unexpected payment call");
+  }
+  async cancelPaymentIntent(): Promise<CancelPaymentIntentResponse> {
+    throw new Error("Unexpected payment call");
+  }
+  async getPaymentIntent(): Promise<GetPaymentIntentResponse> {
     throw new Error("Unexpected payment call");
   }
   async getPaymentSession(): Promise<GetPaymentSessionResponse> {

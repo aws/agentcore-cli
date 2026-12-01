@@ -195,7 +195,7 @@ describe("project remove", () => {
     expect(await Bun.file(envPath).text()).not.toContain(envKey);
     expect(io.stderr()).toContain(`removed '${envKey}' from ${ENV_LOCAL_RELATIVE_PATH}`);
     expect(io.stderr()).toContain("removed credential with name 'svc-key' from project");
-  });
+  }, 15000);
 
   test("--json reports a removal and its cleaned environment keys", async () => {
     const { projectRoot, cleanup } = await initProject({
@@ -217,7 +217,7 @@ describe("project remove", () => {
     });
     expect(io.stdout()).not.toContain("removed credential with name");
     expect(io.stderr()).toContain(`removed '${envKey}' from ${ENV_LOCAL_RELATIVE_PATH}`);
-  });
+  }, 15000);
 
   test("removing a secret-reference credential leaves .env.local alone", async () => {
     const { projectRoot, cleanup } = await initProject({

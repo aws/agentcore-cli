@@ -7,6 +7,7 @@ import { addProjectResource, addDescription } from "../shared";
 import { assertMutuallyExclusiveFlags } from "../../../utils";
 
 export type PaymentConnectorInput =
+  | { managerName: string; name: string; awsBilling: true; quickCreate?: false }
   | {
       managerName: string;
       name: string;
@@ -23,6 +24,13 @@ export function toAddPaymentConnectorInput(
   project: Project,
   input: PaymentConnectorInput,
 ): AddResourceInput {
+  if ("awsBilling" in input) {
+    return {
+      resourceType: "payment-connector",
+      managerName: input.managerName,
+      resourceConfig: { name: input.name, provider: "AwsBilling" },
+    };
+  }
   if (input.quickCreate) {
     return {
       resourceType: "payment-connector",
@@ -71,25 +79,34 @@ export const createAddPaymentConnectorHandler = (config: AddProjectResourceConfi
       flag("manager", "the parent payment manager", z.string().min(1)),
       flag("name", "the payment connector name", z.string().min(1)),
       flag("credential", "an existing payment credential to reuse", z.string().optional()),
+      flag(
+        "aws-billing",
+        "create an AWS Marketplace billing connector (requires its service-linked role)",
+        z.boolean(),
+      ),
       flag("quick-create", "create a CoinbaseCDP connector through Quick Create", z.boolean()),
     ],
     handle: async (ctx, flags) => {
-      assertMutuallyExclusiveFlags(flags, ["credential", "quick-create"], { exactlyOne: true });
+      assertMutuallyExclusiveFlags(flags, ["credential", "quick-create", "aws-billing"], {
+        exactlyOne: true,
+      });
 
       const project = ctx.require(ProjectKey);
       const input = toAddPaymentConnectorInput(
         project,
-        flags["quick-create"]
-          ? {
-              managerName: flags.manager,
-              name: flags.name,
-              quickCreate: true,
-            }
-          : {
-              managerName: flags.manager,
-              name: flags.name,
-              credentialName: flags.credential!,
-            },
+        flags["aws-billing"]
+          ? { managerName: flags.manager, name: flags.name, awsBilling: true }
+          : flags["quick-create"]
+            ? {
+                managerName: flags.manager,
+                name: flags.name,
+                quickCreate: true,
+              }
+            : {
+                managerName: flags.manager,
+                name: flags.name,
+                credentialName: flags.credential!,
+              },
       );
 
       await addProjectResource(

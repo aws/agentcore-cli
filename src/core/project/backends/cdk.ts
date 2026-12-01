@@ -431,9 +431,14 @@ export class CdkBackend implements ProjectBackend {
     yield* this.ensureCdkDependencies(project, input);
     const { builds, local } = resolveWorkloads(project);
     // An older CDK package would silently drop settings it does not know.
-    await this.assertCdkFeatures(this.cdkDirectory(project), cdkFeaturesFor(builds), this.runner, {
-      dependenciesManaged: !input.disableDependencyManagement,
-    });
+    await this.assertCdkFeatures(
+      this.cdkDirectory(project),
+      cdkFeaturesFor(builds, project.spec),
+      this.runner,
+      {
+        dependenciesManaged: !input.disableDependencyManagement,
+      },
+    );
     yield* this.synthesize(project, true, builds, input.boxNetworks);
     yield* this.buildLocalImages(project, builds, local);
   }
@@ -521,9 +526,14 @@ export class CdkBackend implements ProjectBackend {
     let containerExecutable: string | undefined;
     let buildxBuilder: string | undefined;
     // Before any AWS mutation: an older CDK package would silently drop settings.
-    await this.assertCdkFeatures(this.cdkDirectory(project), cdkFeaturesFor(builds), this.runner, {
-      dependenciesManaged: !input.disableDependencyManagement,
-    });
+    await this.assertCdkFeatures(
+      this.cdkDirectory(project),
+      cdkFeaturesFor(builds, project.spec),
+      this.runner,
+      {
+        dependenciesManaged: !input.disableDependencyManagement,
+      },
+    );
     if (hasLocalContainerBuilds(builds)) {
       containerExecutable = await this.resolveContainerExecutable();
       yield {
