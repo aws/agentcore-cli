@@ -5,7 +5,12 @@ import { join } from "node:path";
 import { InvalidEnvironmentError, ProjectStateError } from "../../errors/errors";
 import { credentialEnvVarName } from "../../projectSchemas/credential";
 import { boxGatewaySpec, type ProjectSpec } from "../../projectSchemas/project";
-import { boxNetworkFailureMessage, readBoxNetworks } from "./boxNetworkSource";
+import {
+  boxDevPolicyFileCopies,
+  boxNetworkFailureMessage,
+  boxPolicyFileCopies,
+  readBoxNetworks,
+} from "./boxNetworkSource";
 import type { BoxProfileResolver } from "./boxProfileResolver";
 import { boxShowOf, FakeBoxProfileResolver } from "./boxProfileResolver-test-support";
 import { telemetryPolicyWriter } from "./boxNetworkWriters";
@@ -999,6 +1004,50 @@ describe("boxNetworkFailureMessage", () => {
         "  agentcore/agentcore.json  The gateway target 'api' for api.example.com has the path " +
         "/v1 in its endpoint, and the agent's requests do not include it. Remove /v1 from the " +
         "endpoint, or remove the target.",
+    );
+  });
+});
+
+describe("the policy files that a copy of a local box profile takes", () => {
+  /** A project whose profile names `policies`, with each file in .box/agent/local. */
+  async function withFiles(policies: string[]): Promise<string> {
+    const root = await project(policies);
+    for (const file of policies) {
+      const path = join(root, ...LOCAL, ...file.split("/"));
+      await mkdir(join(path, ".."), { recursive: true });
+      await writeFile(path, "// rules\n");
+    }
+    return root;
+  }
+
+  test("dev takes a name that only AgentCore Runtime refuses, and the image copy refuses it", async () => {
+    const root = await withFiles(["my rules.dw", "box/x.dw", "resources.dw"]);
+
+    expect(boxDevPolicyFileCopies(root, "agent").map(({ relative }) => relative)).toEqual([
+      "my rules.dw",
+      "box/x.dw",
+      "resources.dw",
+    ]);
+    expect(() => boxPolicyFileCopies(root, "agent")).toThrow(
+      ".box/agent/local/my rules.dw has a character other than a letter",
+    );
+  });
+
+  test("dev still refuses a policy file that Box itself refuses", async () => {
+    const root = await project(["missing.dw"]);
+
+    expect(() => boxDevPolicyFileCopies(root, "agent")).toThrow(ProjectStateError);
+    expect(() => boxDevPolicyFileCopies(root, "agent")).toThrow(
+      "`policies` names missing.dw, but .box/agent/local/missing.dw does not exist.",
+    );
+  });
+
+  test("dev refuses the profile's own file as a policy file, because its copy takes that name", async () => {
+    const root = await project(["profile.toml"]);
+
+    expect(() => boxDevPolicyFileCopies(root, "agent")).toThrow(
+      ".box/agent/local/profile.toml is the profile's own file, and Box reads a policy file in " +
+        "`policies`, not a profile. Name the policy file in `policies`.",
     );
   });
 });

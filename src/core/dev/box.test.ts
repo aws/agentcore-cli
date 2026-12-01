@@ -526,6 +526,25 @@ describe("BoxDevRunner", () => {
     expect(dev.agent.env.PYTHONPATH).toBeUndefined();
   });
 
+  test("gives the collector's copy the local profile's paths and its policy files, whatever their names", async () => {
+    const { projectRoot, calls, runner } = await scene(true, true, {
+      sitecustomize: true,
+      profile:
+        `policies = ["my rules.dw"]\n${PROFILE}\n[agent.env]\n` +
+        'CONFIG = "${{ profile }}/app.cfg"\n',
+    });
+    await writeFile(join(projectRoot, ".box", "agent", "local", "my rules.dw"), "// rules\n");
+
+    await collect(runner.run(input(projectRoot)));
+
+    expect(calls).toHaveLength(1);
+    const copy = join(projectRoot, "agentcore", ".cli", "box-dev", "agent");
+    const dev = parse(readFileSync(join(copy, "profile.toml"), "utf8")) as Record<string, any>;
+    expect(dev.agent.env.CONFIG).toBe(`${join(projectRoot, ".box", "agent", "local")}/app.cfg`);
+    expect(Object.keys(dev.telemetry)).toEqual(["agentcore_dev"]);
+    expect(readFileSync(join(copy, "my rules.dw"), "utf8")).toBe("// rules\n");
+  });
+
   describe("with dev's collector off", () => {
     const NAMED = `${PROFILE}\n[profile]\nname = "Demo-agent"\n`;
 
@@ -612,6 +631,45 @@ describe("BoxDevRunner", () => {
         ),
       ).toBe("// rules\n");
       expect(devProfile(projectRoot).policies).toEqual(["policy.dw"]);
+    });
+
+    test("takes a policy file whose name only AgentCore Runtime refuses, and starts box", async () => {
+      const { projectRoot, calls, runner } = await scene(true, true, {
+        profile: `policies = ["my rules.dw"]\n${NAMED}`,
+      });
+      await writeFile(join(projectRoot, ".box", "agent", "local", "my rules.dw"), "// rules\n");
+
+      await collect(runner.run({ ...input(projectRoot), env: {} }));
+
+      expect(calls).toHaveLength(1);
+      expect(
+        readFileSync(
+          join(projectRoot, "agentcore", ".cli", "box-dev", "agent", "my rules.dw"),
+          "utf8",
+        ),
+      ).toBe("// rules\n");
+    });
+
+    test("names the local profile's folder and file where the profile names its own", async () => {
+      const { projectRoot, runner } = await scene(true, true, {
+        profile:
+          `${NAMED}\n[agent.env]\n` +
+          'CONFIG = "${{ profile }}/app.cfg"\n' +
+          'SELF = "${{profile.file}}"\n' +
+          'LITERAL = "$${{ profile }}"\n' +
+          'WORK = "${{ workspace }}/data"\n',
+      });
+
+      await collect(runner.run({ ...input(projectRoot), env: {} }));
+
+      const local = join(projectRoot, ".box", "agent", "local");
+      expect(devProfile(projectRoot).agent.env).toEqual({
+        CONFIG: `${local}/app.cfg`,
+        SELF: join(local, "profile.toml"),
+        LITERAL: "$${{ profile }}",
+        WORK: "${{ workspace }}/data",
+      });
+      expect(devProfile(projectRoot).read).toEqual(["${{ workspace }}/app/agent"]);
     });
   });
 

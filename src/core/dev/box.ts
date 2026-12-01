@@ -6,7 +6,7 @@ import type { DevEvent, DevRunner, DevServerInput } from "../../handlers/project
 import { runProcess, streamProcess, type ProcessRunner, type ProcessStreamer } from "../../io";
 import { requireTool } from "../../io/exec";
 import { BOX_INSTALL_HINT } from "../project/backends/boxRelease";
-import { boxPolicyFileCopies } from "../project/boxNetworkSource";
+import { boxDevPolicyFileCopies } from "../project/boxNetworkSource";
 import { boxDevSecrets, missingBoxSecretWarning, shadowedBoxSecretNote } from "./boxDevSecrets";
 import { localProfileNameNotice } from "../project/boxDevNameRecord";
 import {
@@ -132,6 +132,7 @@ export class BoxDevRunner implements DevRunner {
         serviceName: input.runtime.name,
         sitecustomizeDir,
         ownName: true,
+        localProfileFile: profile,
       };
       runProfileFile = await writeBoxDevProfile(
         input.projectRoot,
@@ -150,7 +151,7 @@ export class BoxDevRunner implements DevRunner {
       runProfileFile = await writeBoxDevProfile(
         input.projectRoot,
         input.runtime.name,
-        boxDevNamedProfile(profileText),
+        boxDevNamedProfile(profileText, profile),
       );
     }
     const fileEnv = credentialEnvironment(input.env);
@@ -206,7 +207,7 @@ async function writeBoxDevProfile(
     `# Written by agentcore dev from ${boxLocalProfileFile(agentName)} for this run, which it\n` +
     "# rewrites each time. Change the local profile instead.\n";
   await writeFile(join(directory, "profile.toml"), header + devProfileText);
-  for (const { from, relative } of boxPolicyFileCopies(projectRoot, agentName)) {
+  for (const { from, relative } of boxDevPolicyFileCopies(projectRoot, agentName)) {
     const to = join(directory, ...relative.split("/"));
     await mkdir(dirname(to), { recursive: true });
     await copyFile(from, to);

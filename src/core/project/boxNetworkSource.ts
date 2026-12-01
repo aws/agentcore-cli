@@ -306,12 +306,35 @@ function newCredentialNameFailures(
  * files cannot be read and for a policy file Box would refuse.
  */
 export function boxPolicyFileCopies(projectRoot: string, agentName: string): PolicyFileCopy[] {
+  return policyFileCopies(projectRoot, agentName, "runtime");
+}
+
+/**
+ * Each policy file the local box profile of `agentName` names, as `agentcore dev` copies it beside
+ * its own copy of a CodeZip runtime's profile. Dev checks each file only as Box checks a policy
+ * file, because the copy does not go to AgentCore Runtime; build applies the Runtime's names.
+ */
+export function boxDevPolicyFileCopies(projectRoot: string, agentName: string): PolicyFileCopy[] {
+  return policyFileCopies(projectRoot, agentName, "dev");
+}
+
+function policyFileCopies(
+  projectRoot: string,
+  agentName: string,
+  rules: PolicyFileRules,
+): PolicyFileCopy[] {
   const profileFile = boxLocalProfileFile(agentName);
   const text = profileText(projectRoot, agentName);
   const named =
     text === undefined ? { ok: true as const, files: [] } : profilePolicyFiles(text, profileFile);
   const policies = text === undefined ? undefined : profilePlaces(text, profileFile).policies;
-  const files = readPolicyFiles(projectRoot, agentName, named.ok ? named.files : [], policies);
+  const files = readPolicyFiles(
+    projectRoot,
+    agentName,
+    named.ok ? named.files : [],
+    policies,
+    rules,
+  );
   const failures = [...(named.ok ? [] : [named.failure]), ...files.failures];
   if (failures.length > 0) {
     const lines = failureLines(failures, profileFile);
@@ -483,6 +506,7 @@ function readPolicyFiles(
   agentName: string,
   files: readonly string[],
   policies: string = boxLocalProfileFile(agentName),
+  rules: PolicyFileRules = "runtime",
 ): { texts: PolicyFileText[]; failures: BoxNetworkFailure[] } {
   const localDir = boxLocalDir(agentName);
   const folder = join(projectRoot, ...localDir.split("/"));
@@ -491,7 +515,7 @@ function readPolicyFiles(
   for (const file of files) {
     const shown = `${localDir}/${file}`;
     const problem =
-      policyPathProblem(file, shown) ??
+      (rules === "runtime" ? policyPathProblem(file, shown) : devCopyPathProblem(file, shown)) ??
       policyFileProblem(folder, join(folder, ...file.split("/")), file, shown, localDir);
     if (problem !== undefined) {
       failures.push({ code: "INVALID_POLICY_FILE", reason: problem, place: policies });
@@ -511,6 +535,24 @@ const BOX_DIST_NAMES: ReadonlySet<string> = new Set([
   "profile.toml",
   ".gitignore",
 ]);
+
+/**
+ * The names a policy file must have: `runtime` for a copy that goes to AgentCore Runtime or into
+ * an image, and `dev` for the copy beside `agentcore dev`'s own copy of a CodeZip profile.
+ */
+type PolicyFileRules = "runtime" | "dev";
+
+/**
+ * Why `agentcore dev` cannot put the policy file `file`, shown as `shown`, beside its copy of the
+ * profile, if it cannot: that copy is `profile.toml`, the profile's own file.
+ */
+function devCopyPathProblem(file: string, shown: string): string | undefined {
+  if (file !== "profile.toml") return undefined;
+  return (
+    `${shown} is the profile's own file, and Box reads a policy file in \`policies\`, not a ` +
+    "profile. Name the policy file in `policies`."
+  );
+}
 
 /**
  * Why the Runtime cannot take a copy of the policy file `file`, shown as `shown`, beside its
