@@ -247,13 +247,21 @@ profile that names a pack `box/<name>` fails: box refuses it and names the `@box
   remove that target's name from the file to keep the target as yours. Then build no longer records,
   changes, or removes it.
 - **The other gateways of the project.** A runtime without a box gets each gateway without
-  `boundRuntime` in `AGENTCORE_GATEWAY_<NAME>_URL`. For a box runtime, each of these gateways gets
-  the target `egress-gateway-<name>` on `<runtime>-box-egress`, with `passthrough.gateway` set to
+  `boundRuntime` in `AGENTCORE_GATEWAY_<NAME>_URL`. For a box runtime, each of these gateways, except those below,
+  gets the target `egress-gateway-<name>` on `<runtime>-box-egress`, with `passthrough.gateway` set to
   the gateway's name. The L3 sets the target's endpoint to that gateway's URL, gives the Box
   gateway's role `bedrock-agentcore:InvokeGateway` on that gateway only, and sets
   `AGENTCORE_GATEWAY_<NAME>_URL` and `_HOST` on the runtime. A `PRIVATE_VPC` runtime gets none of
   them. A `CUSTOM_JWT` gateway gets no target, and `agentcore add gateway`, and `agentcore add runtime` for a
-  box runtime, give one notice for it. The file
+  box runtime, give one notice for it. A gateway whose targets are all HTTP targets (`passthrough`, also with
+  `protocolType` `MCP`, or `httpRuntime`) gets no target either: box would take the gateway's host
+  as an MCP server and refuse each POST that is not an MCP message. A gateway with MCP targets and
+  HTTP targets keeps its target, for its MCP tools only. A boxed agent on AgentCore Runtime cannot
+  call HTTP targets yet. When the project has a box runtime that is not `PRIVATE_VPC`,
+  `agentcore add gateway-target` gives a notice for the gateway each time it adds an HTTP target
+  to it, `agentcore remove gateway-target` gives one when the gateway is left with only HTTP
+  targets, and `agentcore add runtime` for a box runtime gives one for each gateway with an HTTP
+  target. The file
   `agentcore/box-gateway-targets.json` lists these targets too. You write nothing for them. A profile
   entry that signs for a gateway host with `aws://` stops build. Build writes these targets only when
   the `@aws/agentcore-cdk` in `agentcore/cdk` accepts `passthrough.gateway`: it asks that library
@@ -317,8 +325,9 @@ profile that names a pack `box/<name>` fails: box refuses it and names the `@box
     `OTEL_METRICS_EXPORTER` (`none`), because the receiver of box takes only spans and logs. When
     your `[agent.env]` sets one of these variables, box uses your value. The pack sets no
     `OTEL_EXPORTER_OTLP_*` variable, because box sets each one;
-  - each other gateway of the project gets `[mcp.<gateway>]`, to the host that `@box/agentcore`
-    reads from `AGENTCORE_GATEWAY_<NAME>_HOST`, through its `egress-gateway-<name>` target. The agent
+  - each other gateway of the project that gets an `egress-gateway-<name>` target gets
+    `[mcp.<gateway>]`, through that target, to the host that `@box/agentcore` reads from
+    `AGENTCORE_GATEWAY_<NAME>_HOST`. The agent
     gets `AGENTCORE_GATEWAY_<NAME>_URL`, so the code that calls the gateway without a box works in
     the box. Box permits each tool of the server, and a forbid rule of your policy still applies.
     A server of your profile with the name of a gateway stops build.

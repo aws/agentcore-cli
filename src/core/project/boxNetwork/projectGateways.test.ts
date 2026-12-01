@@ -10,6 +10,10 @@ import { serializeRuntimeProfile } from "../runtimeProfile/serialize";
 import type { TomlTable } from "../runtimeProfile/types";
 import { AGENTCORE_PACK_PATH, renderAgentCorePack } from "../templates/boxProfile";
 import {
+  customJwtGatewayNotice,
+  gatewayNotices,
+  httpTargetsNotice,
+  isHttpTarget,
   projectGatewaysOf,
   projectGatewayTargetFor,
   type BoxProjectGateway,
@@ -34,6 +38,81 @@ describe("projectGatewayTargetFor", () => {
 
   test("sends no credential to a gateway that takes none", () => {
     expect(projectGatewayTargetFor({ ...TOOLS, auth: "none" }).outboundAuth).toBe(undefined);
+  });
+});
+
+describe("httpTargetsNotice", () => {
+  const api = {
+    name: "api",
+    targetType: "passthrough",
+    passthrough: { endpoint: "https://api.example.com", protocolType: "CUSTOM" },
+  } as const;
+  const gateway = { name: "front", authorizerType: "AWS_IAM", targets: [api] } as const;
+
+  // Each of these gets no route for another reason, which its own notice or none gives.
+  test.each([
+    ["a CUSTOM_JWT gateway", { ...gateway, authorizerType: "CUSTOM_JWT" as const }],
+    ["a Box gateway", { ...gateway, boundRuntime: "agent" }],
+    ["a gateway with no HTTP target", { ...gateway, targets: [] }],
+  ])("gives none for %s", (_, candidate) => {
+    expect(httpTargetsNotice(candidate as never)).toBe(undefined);
+  });
+
+  test("names each HTTP target of a gateway that has only HTTP targets", () => {
+    const targets = [api, { ...api, name: "api-2" }];
+    expect(httpTargetsNotice({ ...gateway, targets } as never)).toStartWith(
+      "the gateway 'front' has only the HTTP targets 'api' and 'api-2', so build adds no route ",
+    );
+  });
+
+  test("counts an httpRuntime target as an HTTP target", () => {
+    const runtime = {
+      name: "agent-http",
+      targetType: "httpRuntime",
+      httpRuntime: { runtime: "a" },
+    };
+    expect(httpTargetsNotice({ ...gateway, targets: [runtime] } as never)).toStartWith(
+      "the gateway 'front' has only the HTTP target 'agent-http', ",
+    );
+  });
+});
+
+describe("isHttpTarget", () => {
+  // A connector serves MCP tools, so it keeps its gateway's route; a new target type must be added
+  // to NON_MCP_TARGET_TYPES to count as HTTP.
+  test.each([
+    ["passthrough", true],
+    ["httpRuntime", true],
+    ["connector", false],
+    ["mcpServer", false],
+    ["lambda", false],
+  ] as const)("is true only for an HTTP target: %s gives %p", (targetType, http) => {
+    expect(isHttpTarget({ targetType })).toBe(http);
+  });
+});
+
+describe("gatewayNotices", () => {
+  const api = {
+    name: "api",
+    targetType: "passthrough",
+    passthrough: { endpoint: "https://api.example.com", protocolType: "CUSTOM" },
+  } as const;
+  const jwt = { name: "secure", authorizerType: "CUSTOM_JWT", targets: [] } as const;
+
+  test("gives a CUSTOM_JWT gateway with only HTTP targets one notice, which does not say AWS_IAM fixes it", () => {
+    const notices = gatewayNotices({ ...jwt, targets: [api] } as never);
+    expect(notices).toEqual([customJwtGatewayNotice("secure", true)]);
+    expect(notices[0]).not.toContain("AWS_IAM");
+    expect(notices[0]).toEndWith("a boxed agent on AgentCore Runtime cannot call HTTP targets yet");
+  });
+
+  test("gives a CUSTOM_JWT gateway with no target the notice that says AWS_IAM fixes it", () => {
+    expect(gatewayNotices(jwt as never)).toEqual([customJwtGatewayNotice("secure")]);
+    expect(customJwtGatewayNotice("secure")).toContain("Set its authorizerType to AWS_IAM");
+  });
+
+  test("gives a Box gateway none", () => {
+    expect(gatewayNotices({ ...jwt, boundRuntime: "agent", targets: [api] } as never)).toEqual([]);
   });
 });
 

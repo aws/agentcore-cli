@@ -271,6 +271,21 @@ describe("renderBoxProfile", () => {
     },
   );
 
+  test("signs a LiteLLM model on Bedrock with its API key, as a bearer token", () => {
+    const keyed = profile("agent-python-strands-box", {
+      modelProvider: "LiteLLM",
+      apiKey: "sk-test",
+    });
+    expect(keyed.options.bedrock).toEqual({ region: REGION, "sign-in": "api-key" });
+    expect(keyed.egress).toEqual({
+      "bedrock-api-key": { secret: { ref: "env://AGENTCORE_CREDENTIAL_AGENTLITELLMAPIKEY" } },
+    });
+    // With no key, the box signs the calls with AWS credentials.
+    const unkeyed = profile("agent-python-strands-box", { modelProvider: "LiteLLM" });
+    expect(unkeyed.options.bedrock).toEqual({ region: REGION });
+    expect(unkeyed.egress).toEqual({ bedrock: { secret: { ref: "aws://" } } });
+  });
+
   test("does not warn when the LiteLLM agent has a key, or calls Bedrock", () => {
     const keyed = { modelProvider: "LiteLLM", modelId: "openai/gpt-4o", apiKey: "sk-test" };
     expect(boxProfileWarnings(template("agent-python-strands-box", keyed))).toEqual([]);

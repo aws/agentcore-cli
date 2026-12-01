@@ -10,7 +10,8 @@ import type { AgentCoreGateway, AgentCoreGatewayTarget } from "../../projectSche
 import { isBoundGateway, type ProjectSpec } from "../../projectSchemas/project";
 import type { ProjectRuntime } from "../../projectSchemas/runtime";
 import { BOX_EGRESS_TARGET_PREFIX } from "./boxNetwork/egress";
-import { runtimeRunsInBox } from "./templates/boxProfile";
+import { runtimeRunsInBox, signsBedrockWithApiKey } from "./templates/boxProfile";
+import { modelProviderCredentialName } from "./templates/runtime";
 
 /**
  * The policy file, relative to the project root, that lets the Box gateway's role call the Bedrock
@@ -59,9 +60,33 @@ function callsBedrock(runtime: ProjectRuntime): boolean {
   );
 }
 
-/** The runtimes of a Box project that run their agent in a box and call a Bedrock model. */
+/**
+ * Whether a runtime's box signs its Bedrock model calls with the project's Bedrock API key: a
+ * `bedrock/` LiteLLM model with its model provider credential (signsBedrockWithApiKey), which the
+ * gateway target of the Bedrock host then sends in place of signing with the gateway's role.
+ */
+export function callsBedrockWithApiKey(spec: ProjectSpec, runtime: ProjectRuntime): boolean {
+  const credential = modelProviderCredentialName(runtime.name, runtime.modelProvider);
+  return (
+    callsBedrock(runtime) &&
+    signsBedrockWithApiKey({
+      modelProvider: runtime.modelProvider,
+      modelId: runtime.modelId,
+      apiKey: (spec.credentials ?? []).some(({ name }) => name === credential)
+        ? credential
+        : undefined,
+    })
+  );
+}
+
+/**
+ * The runtimes of a Box project that run their agent in a box and call a Bedrock model that the
+ * Box gateway signs with its role: not one that signs with a Bedrock API key.
+ */
 function boxedRuntimesCallingBedrock(spec: ProjectSpec): ProjectRuntime[] {
-  return boxedRuntimes(spec).filter(callsBedrock);
+  return boxedRuntimes(spec).filter(
+    (runtime) => callsBedrock(runtime) && !callsBedrockWithApiKey(spec, runtime),
+  );
 }
 
 /** A Bedrock model a Box gateway may call: its ID, and the region its ARN names, if any. */

@@ -4,7 +4,9 @@
  * `<box home>/storage/<name>/.profile-source`, and refuses every other file that declares the name.
  * An agentcore dev that gave its copy the local profile's name bound that name to the copy, so box
  * then refused the local profile for build and deploy. Dev now gives its copy a name of its own
- * (boxDevProfileName), and for a renamed profile Box says to remove the name's record.
+ * (boxDevProfileName), and for a renamed profile Box says to remove the name's record. A `box run`
+ * of the local profile itself binds the name to the local profile. Build's copy of the profile has
+ * a name of its own (buildCopyProfile), so that record stops no build, and dev leaves it.
  */
 import { readFileSync, realpathSync, rmSync } from "node:fs";
 import { homedir } from "node:os";

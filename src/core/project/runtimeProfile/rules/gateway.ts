@@ -8,13 +8,14 @@
  *
  * | Local profile | Runtime profile |
  * | --- | --- |
- * | `[egress.<name>]`, its first host with a target | `[egress.<name>]`, the other keys kept, no `secret`, a backend to its target |
- * | `[egress.<name>]`, each other host with a target, or a name that a target of another host has | `[egress.<target>]`, the other keys kept, no `secret` |
+ * | `[egress.<name>]`, its first host with a target | `[egress.<name>]`, the other keys kept, only an `env://` secret, a backend to its target |
+ * | `[egress.<name>]`, each other host with a target, or a name that a target of another host has | `[egress.<target>]`, the other keys kept, only an `env://` secret |
  * | HTTP `[mcp.<name>]` | `[mcp.<name>]`, the other keys kept, only an `env://` secret |
  * | a target that no entry of the profile names | `[egress.<target>]`, or the `[mcp]` server it serves |
  * | an entry whose hosts the policy denies | removed; the Box network model warns for it |
  * | an entry with no host in the Box network model | removed; the model fails the entry, and build stops |
  * | a gateway of the project that the agent calls (projectGatewaysOf) | `[mcp.<gateway>]` to the host in `<prefix>_HOST`, a backend to its target |
+ * | a gateway of the project that projectGatewaysOf leaves out (`CUSTOM_JWT`, or only HTTP targets) | nothing: for a gateway with only HTTP targets, box would refuse each POST to them, which is not an MCP message |
  *
  * A stdio `[mcp.<name>]` stays as it is: the `refusals` and `paths` rules own it.
  *
@@ -266,11 +267,19 @@ function mcpSourceOf(host: BoxNetworkHost): McpSource | undefined {
 
 /**
  * The `[egress.<target>]` route of `route`, with each key of `entry` that the gateway form does not
- * set. Its secret goes: the gateway target sends the credential.
+ * set. The gateway target sends the credential. An `env://` secret of the entry stays without
+ * `inject`, so the agent keeps the stand-in that it reads under `agentcore dev`. A secret of
+ * another kind goes.
  */
 function egressRoute(entry: Readonly<TomlTable>, route: GatewayRoute): TomlTable {
   const { destinations: _destinations, secret: _secret, backends: _backends, ...kept } = entry;
-  return { destinations: [route.host], ...kept, backends: [gatewayBackend(route)] };
+  const secret = standInSecret(entry.secret);
+  return {
+    destinations: [route.host],
+    ...kept,
+    ...(secret && { secret }),
+    backends: [gatewayBackend(route)],
+  };
 }
 
 /**
@@ -287,13 +296,7 @@ function mcpServer(entry: Readonly<TomlTable>, route: GatewayRoute, server: McpS
     backends: _backends,
     ...kept
   } = entry;
-  const secret = server.secret?.ref.startsWith("env://")
-    ? Object.fromEntries(
-        Object.entries(server.secret).filter(
-          ([field, value]) => field !== "inject" && value !== undefined,
-        ),
-      )
-    : undefined;
+  const secret = standInSecret(server.secret);
   return {
     type: "http",
     destinations: [route.host],
@@ -301,6 +304,21 @@ function mcpServer(entry: Readonly<TomlTable>, route: GatewayRoute, server: McpS
     ...kept,
     backends: [gatewayBackend(route)],
   };
+}
+
+/**
+ * The secret that a route keeps beside its gateway backend: an `env://` secret, without `inject`.
+ * Box then gives the agent a stand-in in the variable and never reads the variable, so the Runtime
+ * need not set it. Box refuses `inject` and a signed secret beside a backend. Any other secret
+ * gives undefined.
+ */
+function standInSecret(secret: unknown): TomlTable | undefined {
+  if (!isTable(secret) || typeof secret.ref !== "string" || !secret.ref.startsWith("env://")) {
+    return undefined;
+  }
+  return Object.fromEntries(
+    Object.entries(secret).filter(([field, value]) => field !== "inject" && value !== undefined),
+  );
 }
 
 /**

@@ -66,6 +66,30 @@ describe("addBoxBedrockTarget", () => {
     }
   });
 
+  test("adds no IAM bedrock target or policy for a LiteLLM model on Bedrock with its API key", () => {
+    const keyed = spec({ memories: [] });
+    Object.assign(keyed.runtimes[0]!, {
+      modelProvider: "LiteLLM",
+      modelId: "bedrock/global.anthropic.claude-sonnet-5-5",
+    });
+    keyed.credentials = [
+      { authorizerType: "ApiKeyCredentialProvider", name: "agentLiteLLMApiKey" },
+    ];
+    expect(addBoxBedrockTarget(keyed)).toEqual([]);
+    expect(boxBedrockPolicy(keyed, "us-west-2")).toBeUndefined();
+    expect(boxBedrockScopeWarning(keyed, "us-west-2")).toBeUndefined();
+
+    // Without the credential, the gateway signs the LiteLLM model's calls with its role.
+    const unkeyed = spec({ memories: [] });
+    Object.assign(unkeyed.runtimes[0]!, {
+      modelProvider: "LiteLLM",
+      modelId: "bedrock/global.anthropic.claude-sonnet-5-5",
+    });
+    unkeyed.credentials = [];
+    addBoxBedrockTarget(unkeyed);
+    expect(targets(unkeyed)).toEqual(["bedrock"]);
+  });
+
   test("leaves a gateway that imports its role without the policy", () => {
     const project = spec({ memories: [] });
     gateway(project).executionRoleArn = "arn:aws:iam::123456789012:role/mine";

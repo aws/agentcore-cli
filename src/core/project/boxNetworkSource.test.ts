@@ -1,13 +1,25 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { link, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { InvalidEnvironmentError, ProjectStateError } from "../../errors/errors";
 import { credentialEnvVarName } from "../../projectSchemas/credential";
 import { boxGatewaySpec, type ProjectSpec } from "../../projectSchemas/project";
-import { boxNetworkFailureMessage, readBoxNetworks } from "./boxNetworkSource";
-import type { BoxProfileResolver } from "./boxProfileResolver";
-import { boxShowOf, FakeBoxProfileResolver } from "./boxProfileResolver-test-support";
+import {
+  boxDevPolicyFileCopies,
+  boxNetworkFailureMessage,
+  boxPolicyFileCopies,
+  buildCopyProfile,
+  readBoxNetworks,
+  replaceWrapped,
+} from "./boxNetworkSource";
+import type { BoxProfileResolver, ResolvedBoxProfile } from "./boxProfileResolver";
+import {
+  boxErrorLines,
+  boxShowOf,
+  FakeBoxProfileResolver,
+} from "./boxProfileResolver-test-support";
 import { telemetryPolicyWriter } from "./boxNetworkWriters";
 import { boxTelemetryPolicyFile } from "./boxTelemetry";
 import { BOX_RELEASE } from "./backends/boxRelease";
@@ -1000,5 +1012,178 @@ describe("boxNetworkFailureMessage", () => {
         "/v1 in its endpoint, and the agent's requests do not include it. Remove /v1 from the " +
         "endpoint, or remove the target.",
     );
+  });
+});
+
+describe("the policy files that a copy of a local box profile takes", () => {
+  /** A project whose profile names `policies`, with each file in .box/agent/local. */
+  async function withFiles(policies: string[]): Promise<string> {
+    const root = await project(policies);
+    for (const file of policies) {
+      const path = join(root, ...LOCAL, ...file.split("/"));
+      await mkdir(join(path, ".."), { recursive: true });
+      await writeFile(path, "// rules\n");
+    }
+    return root;
+  }
+
+  test("dev takes a name that only AgentCore Runtime refuses, and the image copy refuses it", async () => {
+    const root = await withFiles(["my rules.dw", "box/x.dw", "resources.dw"]);
+
+    expect(boxDevPolicyFileCopies(root, "agent").map(({ relative }) => relative)).toEqual([
+      "my rules.dw",
+      "box/x.dw",
+      "resources.dw",
+    ]);
+    expect(() => boxPolicyFileCopies(root, "agent")).toThrow(
+      ".box/agent/local/my rules.dw has a character other than a letter",
+    );
+  });
+
+  test("dev still refuses a policy file that Box itself refuses", async () => {
+    const root = await project(["missing.dw"]);
+
+    expect(() => boxDevPolicyFileCopies(root, "agent")).toThrow(ProjectStateError);
+    expect(() => boxDevPolicyFileCopies(root, "agent")).toThrow(
+      "`policies` names missing.dw, but .box/agent/local/missing.dw does not exist.",
+    );
+  });
+
+  test("dev refuses the profile's own file as a policy file, because its copy takes that name", async () => {
+    const root = await project(["profile.toml"]);
+
+    expect(() => boxDevPolicyFileCopies(root, "agent")).toThrow(
+      ".box/agent/local/profile.toml is the profile's own file, and Box reads a policy file in " +
+        "`policies`, not a profile. Name the policy file in `policies`.",
+    );
+  });
+});
+
+describe("build's copy of the local profile for another region", () => {
+  /** A local profile with @box/bedrock in us-west-2, as `agentcore create` writes it. */
+  const BEDROCK_PROFILE = [
+    "# Runs the agent of the project 'demo' in a box.",
+    'packs = ["@box/bedrock"]',
+    "policies = []",
+    "",
+    "[profile]",
+    'name = "demo-agent"',
+    "",
+    "[options]",
+    "# The region of the model under agentcore dev.",
+    'bedrock.region = "us-west-2"',
+    "",
+    "[egress.api]",
+    'destinations = ["api.example.com"]',
+    "",
+  ].join("\n");
+
+  /** Resolves each profile to {@link API_ROUTE}, or throws `fail` of its path, and keeps its text. */
+  class ReadingResolver implements BoxProfileResolver {
+    public readonly texts: string[] = [];
+    constructor(private readonly fail?: (path: string) => Error) {}
+    public resolve(projectRoot: string, profilePath: string): Promise<ResolvedBoxProfile> {
+      const path = isAbsolute(profilePath) ? profilePath : join(projectRoot, profilePath);
+      this.texts.push(readFileSync(path, "utf8"));
+      return this.fail === undefined
+        ? Promise.resolve(boxShowOf({ egress: API_ROUTE }))
+        : Promise.reject(this.fail(path));
+    }
+  }
+
+  async function bedrockProject(): Promise<string> {
+    const root = await mkdtemp(join(tmpdir(), "box-network-source-"));
+    directories.push(root);
+    await mkdir(join(root, ...LOCAL), { recursive: true });
+    await writeFile(join(root, ...LOCAL, "profile.toml"), BEDROCK_PROFILE);
+    return root;
+  }
+
+  test("names the copy <name>-build, so a box run of the local profile does not stop build, and changes only the name and the region", async () => {
+    const root = await bedrockProject();
+    const box = new ReadingResolver();
+
+    await readBoxNetworks(SPEC, root, box, "eu-central-1");
+
+    const lines = BEDROCK_PROFILE.split("\n");
+    const changed = { 5: 'name = "demo-agent-build"', 9: 'bedrock.region = "eu-central-1"' };
+    expect(box.texts).toEqual([
+      lines.map((line, index) => changed[index as keyof typeof changed] ?? line).join("\n"),
+    ]);
+  });
+
+  test("resolves the local profile itself, with its own name, for the profile's region", async () => {
+    const root = await bedrockProject();
+    const box = new ReadingResolver();
+
+    await readBoxNetworks(SPEC, root, box, "us-west-2");
+
+    expect(box.texts).toEqual([BEDROCK_PROFILE]);
+  });
+
+  test("names the local profile, its folder, and its own name in box's error, also where box wrapped them", async () => {
+    const root = await bedrockProject();
+    const box = new ReadingResolver((path) => {
+      const folder = path.slice(0, -"/profile.toml".length);
+      const lines = boxErrorLines(
+        `${path}:6: the profile name "demo-agent-build" in ${folder} is wrong`,
+      );
+      return new InvalidEnvironmentError(
+        [`Box refused the profile ${path}:`, ...lines.map((line) => `  ${line}`)].join("\n"),
+      );
+    });
+
+    const error = await readBoxNetworks(SPEC, root, box, "eu-central-1").catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(InvalidEnvironmentError);
+    const message = (error as Error).message.replace(/\n\s*/g, " ");
+    expect(message).toStartWith("Box refused the profile .box/agent/local/profile.toml:");
+    expect(message).toContain(
+      `.box/agent/local/profile.toml:6: the profile name "demo-agent" in ${join(root, ...LOCAL)} is wrong`,
+    );
+    expect(message).not.toContain("agentcore-box-profile-");
+    expect(message).not.toContain("demo-agent-build");
+  });
+});
+
+describe("buildCopyProfile", () => {
+  test("ends the name in -build, within box's 64 characters", () => {
+    const long = `P-${"a".repeat(62)}`;
+
+    expect(buildCopyProfile('[profile]\nname = "demo-agent"\n')).toEqual({
+      text: '[profile]\nname = "demo-agent-build"\n',
+      name: { own: "demo-agent", copy: "demo-agent-build" },
+    });
+    expect(buildCopyProfile(`[profile]\nname = '${long}'\n`).name?.copy).toBe(
+      `${long.slice(0, 58)}-build`,
+    );
+  });
+
+  test("leaves a profile with no name, or one it cannot read, as it is", () => {
+    for (const text of ["packs = []\n", "[profile]\nmode = 1\n", "not = = toml\n"]) {
+      expect(buildCopyProfile(text)).toEqual({ text });
+    }
+  });
+
+  test("writes the profile from its table when the name is not on its own line", () => {
+    const copy = buildCopyProfile('profile = { name = "demo-agent" }\n');
+
+    expect(copy.name).toEqual({ own: "demo-agent", copy: "demo-agent-build" });
+    expect(copy.text).toContain('name = "demo-agent-build"');
+  });
+});
+
+describe("replaceWrapped", () => {
+  test("replaces a text that box wrapped at a space or inside a word", () => {
+    const [first, ...rest] = boxErrorLines(`x ${"/tmp/" + "a".repeat(90)} and the name "a b"`);
+    const wrapped = [first, ...rest].join("\n");
+
+    expect(
+      replaceWrapped(
+        replaceWrapped(wrapped, `/tmp/${"a".repeat(90)}`, "P"),
+        '"a b"',
+        '"n"',
+      ).replace(/\n\s*/g, " "),
+    ).toBe('box: error: x P and the name "n"');
   });
 });
