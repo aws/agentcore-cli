@@ -2,7 +2,7 @@
 
 # AgentCore CLI command reference
 
-This reference was generated from `agentcore --help` for version `1.4.0`.
+This reference was generated from `agentcore --help` for version `1.5.0`.
 
 ## Table of contents
 
