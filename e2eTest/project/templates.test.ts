@@ -30,6 +30,14 @@ type RuntimeTemplateTestCase = {
    * concurrent Runtime tests skip it; the sequential dev tests below cover it.
    */
   box?: boolean;
+  /**
+   * What of the agent's telemetry the test checks in CloudWatch after the deployed invoke
+   * (assertTelemetry): `"none"` for a template that sends none (the TypeScript templates have no
+   * OpenTelemetry SDK, and the FastMCP server sends no log records), and for a Box template whose
+   * agent makes no outbound call `"no-policy-records"`, since box then records no policy decision.
+   * Every check otherwise.
+   */
+  telemetry?: "none" | "no-policy-records";
 };
 
 const MCP_INITIALIZE_PAYLOAD = {
@@ -137,18 +145,21 @@ const RUNTIME_TEMPLATES: RuntimeTemplateTestCase[] = [
   },
   {
     name: "agent_ts_strands",
+    telemetry: "none" as const,
     template: "agent-typescript-strands",
     protocol: "HTTP" as const,
     payload: { prompt: "Reply with a short greeting." },
   },
   {
     name: "agent_ts_vercel",
+    telemetry: "none" as const,
     template: "agent-typescript-vercel",
     protocol: "HTTP" as const,
     payload: { prompt: "Reply with a short greeting." },
   },
   {
     name: "mcp_python_fastmcp",
+    telemetry: "none" as const,
     template: "mcp-python-fastmcp",
     protocol: "MCP" as const,
     payload: MCP_INITIALIZE_PAYLOAD,
@@ -175,6 +186,7 @@ const RUNTIME_TEMPLATES: RuntimeTemplateTestCase[] = [
 const BOX_TEMPLATES: RuntimeTemplateTestCase[] = [
   {
     name: "agent_python_minimal_box",
+    telemetry: "no-policy-records" as const,
     template: "agent-python-minimal-box",
     protocol: "HTTP" as const,
     payload: { prompt: "Reply with a short greeting." },
@@ -352,7 +364,12 @@ describe(
             assertProtocolResponse(runtime, response.body);
           }
           if (runtime.box) await assertRunsInBox(cli, projectDir);
-          await assertTelemetry(cli, projectDir, session, { box: Boolean(runtime.box) });
+          if (runtime.telemetry !== "none") {
+            await assertTelemetry(cli, projectDir, session, {
+              box: Boolean(runtime.box),
+              policyRecords: runtime.telemetry !== "no-policy-records",
+            });
+          }
 
           const removed = parseResult(
             OperationSchema,
@@ -467,7 +484,10 @@ describe.skipIf(!BOX_DEPLOYS)(
           }
 
           await assertRunsInBox(cli, projectDir);
-          await assertTelemetry(cli, projectDir, session, { box: true });
+          await assertTelemetry(cli, projectDir, session, {
+            box: true,
+            policyRecords: runtime.telemetry !== "no-policy-records",
+          });
 
           // Dev again after build and deploy: they leave state (box's profile bindings, the
           // Runtime profile, .box-dist) that dev must still run beside.
@@ -1382,7 +1402,8 @@ async function assertRunsInBox(
  * Checks that the deployed agent's telemetry reached CloudWatch after an invoke in `session`: its
  * OpenTelemetry log records under the runtime's resource in the runtime's log group, and the
  * invoke's trace, found by its session (`agentcore traces runtime list`), with the agent's spans.
- * With `box`, also box's policy records for the agent's calls, and box's spans in that trace: box
+ * With `box`, also box's policy records for the agent's calls (unless `policyRecords` is false, for an
+ * agent that makes none), and box's spans in that trace: box
  * sends both to CloudWatch (`[telemetry.agentcore]`, `[telemetry.agentcore_traces]`). Box's own
  * start makes a trace of its own, with box's spans only, so the trace is picked by session.
  */
@@ -1390,7 +1411,7 @@ async function assertTelemetry(
   cli: CliRunner,
   projectDir: string,
   session: string,
-  { box }: { box: boolean },
+  { box, policyRecords = box }: { box: boolean; policyRecords?: boolean },
 ): Promise<void> {
   // The resource of the agent's spans and logs, which the Runtime names after the runtime.
   const service = `${basename(projectDir)}_default_${CREATED_RUNTIME_NAME}.DEFAULT`;
@@ -1409,7 +1430,7 @@ async function assertTelemetry(
     5 * 60 * 1000,
     20 * 1000,
   );
-  if (box) {
+  if (box && policyRecords) {
     await retry(
       async () => {
         const found = await logs('"strands.box.policy.verdict"');
