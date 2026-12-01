@@ -3372,6 +3372,7 @@ describe("docs-only runtimes", () => {
         runtimeVersion: "PYTHON_3_14",
         entrypoint: "main.py",
         protocol: "A2A",
+        requestHeaderAllowlist: ["A2A-Version", "A2A-Extensions"],
       },
     ]);
     expect((await readdir(join(project.rootPath, "app", "search"))).sort()).toEqual([

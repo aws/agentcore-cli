@@ -505,7 +505,12 @@ describe("project add runtime", () => {
     [
       "typescript A2A",
       ["--language", "typescript", "--protocol", "A2A"],
-      { entrypoint: "main.js", protocol: "A2A", runtimeVersion: "NODE_22" },
+      {
+        entrypoint: "main.js",
+        protocol: "A2A",
+        runtimeVersion: "NODE_22",
+        requestHeaderAllowlist: ["A2A-Version", "A2A-Extensions"],
+      },
       /agent-card\.json/,
       [/runtime-http-/, /runtime-mcp-/, /runtime-agui-/],
     ],
@@ -573,6 +578,44 @@ describe("project add runtime", () => {
       expect(io.stderr()).toContain("read app/search/README.md for requirements");
     },
   );
+
+  test("an A2A runtime adds the A2A protocol headers to the headers it allows", async () => {
+    const { projectRoot, cleanup } = await initProject();
+    cleanups.push(cleanup);
+    await run([
+      "add",
+      "runtime",
+      "--name",
+      "a2a_agent",
+      "--language",
+      "python",
+      "--protocol",
+      "A2A",
+      "--request-header-allowlist",
+      "X-Custom-Header",
+    ]);
+    await run([
+      "add",
+      "runtime",
+      "--name",
+      "mcp_agent",
+      "--language",
+      "python",
+      "--protocol",
+      "MCP",
+      "--request-header-allowlist",
+      "X-Custom-Header",
+    ]);
+
+    expect((await runtimeOf(projectRoot, "a2a_agent"))?.requestHeaderAllowlist).toEqual([
+      "X-Custom-Header",
+      "A2A-Version",
+      "A2A-Extensions",
+    ]);
+    expect((await runtimeOf(projectRoot, "mcp_agent"))?.requestHeaderAllowlist).toEqual([
+      "X-Custom-Header",
+    ]);
+  });
 
   test("warns when --hooks-configuration has no warmup hook in camelCase, and still adds it", async () => {
     const { projectRoot, cleanup } = await initProject();

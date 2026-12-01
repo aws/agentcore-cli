@@ -2,7 +2,7 @@ import { FsTreeNode } from "./fsTree";
 import type { AssetSource } from "../source";
 import type { TemplateRenderer } from "./types";
 import type { RuntimeDocsConfig } from "../../../handlers/project/add/runtime/types";
-import type { ProjectRuntime } from "../../../projectSchemas/runtime";
+import { withProtocolRequestHeaders, type ProjectRuntime } from "../../../projectSchemas/runtime";
 import {
   NodeRuntimeSchema,
   PythonRuntimeSchema,
@@ -136,6 +136,8 @@ export async function runtimeDocsTree(
  */
 export function buildDocsRuntimeSpec(input: RuntimeDocsConfig): ProjectRuntime {
   const { name, language, ...infra } = input;
+  const protocol = infra.protocol ?? "HTTP";
+  const requestHeaderAllowlist = withProtocolRequestHeaders(protocol, infra.requestHeaderAllowlist);
   return {
     name,
     codeLocation: `app/${name}` as ProjectRuntime["codeLocation"],
@@ -153,7 +155,7 @@ export function buildDocsRuntimeSpec(input: RuntimeDocsConfig): ProjectRuntime {
       customDockerBuildArgs: input.customDockerBuildArgs,
     }),
     entrypoint: docsRuntimeEntrypoint(language),
-    protocol: infra.protocol ?? "HTTP",
+    protocol,
     ...(infra.description && { description: infra.description }),
     ...(infra.executionRoleArn && { executionRoleArn: infra.executionRoleArn }),
     ...(infra.additionalPolicies?.length && { additionalPolicies: infra.additionalPolicies }),
@@ -165,7 +167,7 @@ export function buildDocsRuntimeSpec(input: RuntimeDocsConfig): ProjectRuntime {
     ...(infra.authorizerConfiguration && {
       authorizerConfiguration: infra.authorizerConfiguration,
     }),
-    ...(infra.requestHeaderAllowlist && { requestHeaderAllowlist: infra.requestHeaderAllowlist }),
+    ...(requestHeaderAllowlist && { requestHeaderAllowlist }),
     ...(infra.lifecycleConfiguration && { lifecycleConfiguration: infra.lifecycleConfiguration }),
     ...(infra.resourceConfigurations && { resourceConfigurations: infra.resourceConfigurations }),
     ...(infra.hooksConfiguration && { hooksConfiguration: infra.hooksConfiguration }),
