@@ -288,6 +288,18 @@ describe("runtime templates", () => {
     expect(loadPy).toContain('model_id="openai/we\\"ird"');
   });
 
+  test.each<[RuntimeTemplateShortcutName, ModelProvider, boolean]>([
+    ["agent-python-strands", "LiteLLM", true],
+    ["agui-python-strands", "LiteLLM", true],
+    ["agent-python-strands", "OpenAI", false],
+  ])("%s with %s keeps litellm below 1.106.0: %p", async (template, modelProvider, capped) => {
+    const { appDir } = await addTemplate("my_agent", template, {
+      model: { modelProvider, apiKey: "test-api-key" },
+    });
+    const pyproject = await Bun.file(join(appDir, "pyproject.toml")).text();
+    expect(pyproject.includes('    "litellm < 1.106.0",\n    "strands-agents[')).toBe(capped);
+  });
+
   test("OpenAICompatible renders the OpenAI client against the API base", async () => {
     const { spec, runtime, appDir } = await addTemplate("ds_agent", "agent-python-strands", {
       model: {
