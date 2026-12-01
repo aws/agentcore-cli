@@ -6,9 +6,10 @@ import type { DevEvent, DevRunner, DevServerInput } from "../../handlers/project
 import { runProcess, streamProcess, type ProcessRunner, type ProcessStreamer } from "../../io";
 import { requireTool } from "../../io/exec";
 import { BOX_INSTALL_HINT } from "../project/backends/boxRelease";
-import { boxPolicyFileCopies } from "../project/boxNetworkSource";
+import { boxDevPolicyFileCopies } from "../project/boxNetworkSource";
 import { boxDevSecrets, missingBoxSecretWarning, shadowedBoxSecretNote } from "./boxDevSecrets";
 import {
+  boxDevNamedProfile,
   boxDevProfileFolder,
   boxDevTelemetryProfile,
   type BoxDevTelemetryOptions,
@@ -104,10 +105,12 @@ export class BoxDevRunner implements DevRunner {
       );
     }
     await this.checkTool("box", BOX_INSTALL_HINT);
-    // With dev's collector on, box runs a dev-time copy of the profile that sends the agent's spans
-    // and logs, and box's own records, to the collector (boxDevTelemetry.ts).
-    let runProfileFile = profileFile;
+    // Box always runs a dev-time copy of the profile under a name of its own, so the local
+    // profile's name stays free for the user's own `box run`. With dev's collector on, the copy
+    // also sends the agent's spans and logs, and box's own records, to the collector
+    // (boxDevTelemetry.ts).
     const collector = input.env?.OTEL_EXPORTER_OTLP_ENDPOINT;
+    let runProfileFile: string;
     if (collector && !observabilityOff(input.runtime)) {
       const sitecustomizeDir = await findOtelSitecustomizeDir(
         this.runProcess,
@@ -117,15 +120,17 @@ export class BoxDevRunner implements DevRunner {
       if (sitecustomizeDir === undefined) {
         yield { type: "status", message: NO_AUTO_INSTRUMENTATION };
       }
+      const options: BoxDevTelemetryOptions = {
+        destination: collector,
+        serviceName: input.runtime.name,
+        sitecustomizeDir,
+        ownName: true,
+        localProfileFile: profile,
+      };
       runProfileFile = await writeBoxDevProfile(
         input.projectRoot,
         input.runtime.name,
-        profileText,
-        {
-          destination: collector,
-          serviceName: input.runtime.name,
-          sitecustomizeDir,
-        },
+        boxDevTelemetryProfile(profileText, options).text,
       );
       const sent =
         sitecustomizeDir === undefined
@@ -135,6 +140,12 @@ export class BoxDevRunner implements DevRunner {
         type: "status",
         message: `${sent} to the dev collector (box profile ${runProfileFile})`,
       };
+    } else {
+      runProfileFile = await writeBoxDevProfile(
+        input.projectRoot,
+        input.runtime.name,
+        boxDevNamedProfile(profileText, profile),
+      );
     }
     const fileEnv = credentialEnvironment(input.env);
     // box reads each env:// key of the profile from its own environment, picked as build picks it:
@@ -172,15 +183,14 @@ export class BoxDevRunner implements DevRunner {
 }
 
 /**
- * Writes the dev-time box profile of agent `agentName` (boxDevTelemetryProfile), under its own
- * `[profile] name`, and a copy of each policy file the local profile names, into the git-ignored
- * `agentcore/.cli/box-dev/<agentName>/`, and returns the profile's path from the project root.
+ * Writes `devProfileText`, the dev-time box profile of agent `agentName`, and a copy of each policy
+ * file the local profile names, into the git-ignored `agentcore/.cli/box-dev/<agentName>/`, and
+ * returns the profile's path from the project root.
  */
 async function writeBoxDevProfile(
   projectRoot: string,
   agentName: string,
-  profileText: string,
-  options: BoxDevTelemetryOptions,
+  devProfileText: string,
 ): Promise<string> {
   const folder = boxDevProfileFolder(agentName);
   const directory = join(projectRoot, ...folder.split("/"));
@@ -189,11 +199,8 @@ async function writeBoxDevProfile(
   const header =
     `# Written by agentcore dev from ${boxLocalProfileFile(agentName)} for this run, which it\n` +
     "# rewrites each time. Change the local profile instead.\n";
-  await writeFile(
-    join(directory, "profile.toml"),
-    header + boxDevTelemetryProfile(profileText, { ...options, ownName: true }).text,
-  );
-  for (const { from, relative } of boxPolicyFileCopies(projectRoot, agentName)) {
+  await writeFile(join(directory, "profile.toml"), header + devProfileText);
+  for (const { from, relative } of boxDevPolicyFileCopies(projectRoot, agentName)) {
     const to = join(directory, ...relative.split("/"));
     await mkdir(dirname(to), { recursive: true });
     await copyFile(from, to);

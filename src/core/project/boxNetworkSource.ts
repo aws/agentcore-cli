@@ -306,12 +306,35 @@ function newCredentialNameFailures(
  * files cannot be read and for a policy file Box would refuse.
  */
 export function boxPolicyFileCopies(projectRoot: string, agentName: string): PolicyFileCopy[] {
+  return policyFileCopies(projectRoot, agentName, "runtime");
+}
+
+/**
+ * Each policy file the local box profile of `agentName` names, as `agentcore dev` copies it beside
+ * its own copy of a CodeZip runtime's profile. Dev checks each file only as Box checks a policy
+ * file, because the copy does not go to AgentCore Runtime; build applies the Runtime's names.
+ */
+export function boxDevPolicyFileCopies(projectRoot: string, agentName: string): PolicyFileCopy[] {
+  return policyFileCopies(projectRoot, agentName, "dev");
+}
+
+function policyFileCopies(
+  projectRoot: string,
+  agentName: string,
+  rules: PolicyFileRules,
+): PolicyFileCopy[] {
   const profileFile = boxLocalProfileFile(agentName);
   const text = profileText(projectRoot, agentName);
   const named =
     text === undefined ? { ok: true as const, files: [] } : profilePolicyFiles(text, profileFile);
   const policies = text === undefined ? undefined : profilePlaces(text, profileFile).policies;
-  const files = readPolicyFiles(projectRoot, agentName, named.ok ? named.files : [], policies);
+  const files = readPolicyFiles(
+    projectRoot,
+    agentName,
+    named.ok ? named.files : [],
+    policies,
+    rules,
+  );
   const failures = [...(named.ok ? [] : [named.failure]), ...files.failures];
   if (failures.length > 0) {
     const lines = failureLines(failures, profileFile);
@@ -436,10 +459,88 @@ function profileForRegion(text: string, region: string): string | undefined {
   return stringifyToml({ ...table, options: { ...options, bedrock: { ...bedrock, region } } });
 }
 
+/** The longest profile name that box takes. */
+const BOX_PROFILE_NAME_MAX = 64;
+
+/** What the `[profile] name` of build's copy of a local box profile ends in. */
+const BUILD_COPY_SUFFIX = "-build";
+
+/** Build's copy of a local box profile, and the name it gives the copy in place of `own`. */
+export interface BuildCopyProfile {
+  readonly text: string;
+  readonly name?: { readonly own: string; readonly copy: string };
+}
+
+/**
+ * `text`, a local box profile, with its `[profile] name` ended in `-build`; `text` itself when it
+ * names no profile. `box run` binds a profile name to the one file it runs
+ * (`~/.strands/box/storage/<name>/.profile-source`), and box refuses each other file with that
+ * name. Dev, or the user, can run the local profile itself, so build's copy takes a name of its
+ * own. `box profile show` binds no name, so no record is left. Only the line of the name changes,
+ * so each line that box names in an error is that line of the local profile.
+ */
+export function buildCopyProfile(text: string): BuildCopyProfile {
+  let table: TomlTable;
+  try {
+    table = parseToml(text);
+  } catch {
+    return { text };
+  }
+  const profile = isTable(table.profile) ? table.profile : undefined;
+  if (profile === undefined || typeof profile.name !== "string") return { text };
+  const own = profile.name;
+  const name = `${own.slice(0, BOX_PROFILE_NAME_MAX - BUILD_COPY_SUFFIX.length)}${BUILD_COPY_SUFFIX}`;
+  const header = /^[ \t]*\[[ \t]*profile[ \t]*\][^\n]*(?:\n|$)/m.exec(text);
+  if (header !== null) {
+    const start = header.index + header[0].length;
+    const next = /^[ \t]*\[/m.exec(text.slice(start));
+    const end = next === null ? text.length : start + next.index;
+    const body = text
+      .slice(start, end)
+      .replace(
+        /^([ \t]*name[ \t]*=[ \t]*)(?:"[^"\n]*"|'[^'\n]*')/m,
+        (_, key: string) => `${key}${JSON.stringify(name)}`,
+      );
+    const edited = text.slice(0, start) + body + text.slice(end);
+    try {
+      const parsed = parseToml(edited);
+      if (isTable(parsed.profile) && parsed.profile.name === name) {
+        return { text: edited, name: { own, copy: name } };
+      }
+    } catch {
+      // The edit broke the TOML, so the copy is written from the table.
+    }
+  }
+  return {
+    text: stringifyToml({ ...table, profile: { ...profile, name } }),
+    name: { own, copy: name },
+  };
+}
+
+/** A line break of box's error text: box indents the next line. */
+const BOX_WRAP = String.raw`\n[ \t]*`;
+
+/**
+ * `text` with each `from` replaced by `to`, also where box wrapped `from` onto more lines. Box
+ * wraps an error at a space, or inside a word that is longer than a line.
+ */
+export function replaceWrapped(text: string, from: string, to: string): string {
+  const chars = [...from];
+  const pattern = chars
+    .map((char, index) => {
+      if (char === " ") return `(?: |${BOX_WRAP})`;
+      const escaped = char.replace(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
+      const last = index === chars.length - 1 || chars[index + 1] === " ";
+      return last ? escaped : `${escaped}(?:${BOX_WRAP})?`;
+    })
+    .join("");
+  return text.replace(new RegExp(pattern, "g"), () => to);
+}
+
 /**
  * Box's resolution of the local box profile `text` of `agentName`, from a copy in a temporary
- * folder beside a copy of each policy file of `policies`. Box's errors name the profile and its
- * folder, not the copy.
+ * folder beside a copy of each policy file of `policies`, under its own name (buildCopyProfile).
+ * Box's errors name the profile, its folder, and its name, not the copy.
  */
 async function resolveCopy(
   projectRoot: string,
@@ -452,8 +553,9 @@ async function resolveCopy(
   const localDir = boxLocalDir(agentName);
   const folder = realpathSync(await mkdtemp(join(tmpdir(), "agentcore-box-profile-")));
   const copy = join(folder, "profile.toml");
+  const named = buildCopyProfile(text);
   try {
-    await writeFile(copy, text);
+    await writeFile(copy, named.text);
     for (const policy of policies) {
       const to = join(folder, ...policy.file.slice(`${localDir}/`.length).split("/"));
       await mkdir(dirname(to), { recursive: true });
@@ -462,12 +564,12 @@ async function resolveCopy(
     return await resolver.resolve(projectRoot, copy, startFolder);
   } catch (error) {
     if (!(error instanceof InvalidEnvironmentError)) throw error;
-    throw new InvalidEnvironmentError(
-      error.message
-        .replaceAll(copy, boxLocalProfileFile(agentName))
-        .replaceAll(folder, join(projectRoot, ...localDir.split("/"))),
-      { cause: error },
-    );
+    let message = replaceWrapped(error.message, copy, boxLocalProfileFile(agentName));
+    message = replaceWrapped(message, folder, join(projectRoot, ...localDir.split("/")));
+    if (named.name !== undefined) {
+      message = replaceWrapped(message, named.name.copy, named.name.own);
+    }
+    throw new InvalidEnvironmentError(message, { cause: error });
   } finally {
     await rm(folder, { recursive: true, force: true });
   }
@@ -483,6 +585,7 @@ function readPolicyFiles(
   agentName: string,
   files: readonly string[],
   policies: string = boxLocalProfileFile(agentName),
+  rules: PolicyFileRules = "runtime",
 ): { texts: PolicyFileText[]; failures: BoxNetworkFailure[] } {
   const localDir = boxLocalDir(agentName);
   const folder = join(projectRoot, ...localDir.split("/"));
@@ -491,7 +594,7 @@ function readPolicyFiles(
   for (const file of files) {
     const shown = `${localDir}/${file}`;
     const problem =
-      policyPathProblem(file, shown) ??
+      (rules === "runtime" ? policyPathProblem(file, shown) : devCopyPathProblem(file, shown)) ??
       policyFileProblem(folder, join(folder, ...file.split("/")), file, shown, localDir);
     if (problem !== undefined) {
       failures.push({ code: "INVALID_POLICY_FILE", reason: problem, place: policies });
@@ -511,6 +614,24 @@ const BOX_DIST_NAMES: ReadonlySet<string> = new Set([
   "profile.toml",
   ".gitignore",
 ]);
+
+/**
+ * The names a policy file must have: `runtime` for a copy that goes to AgentCore Runtime or into
+ * an image, and `dev` for the copy beside `agentcore dev`'s own copy of a CodeZip profile.
+ */
+type PolicyFileRules = "runtime" | "dev";
+
+/**
+ * Why `agentcore dev` cannot put the policy file `file`, shown as `shown`, beside its copy of the
+ * profile, if it cannot: that copy is `profile.toml`, the profile's own file.
+ */
+function devCopyPathProblem(file: string, shown: string): string | undefined {
+  if (file !== "profile.toml") return undefined;
+  return (
+    `${shown} is the profile's own file, and Box reads a policy file in \`policies\`, not a ` +
+    "profile. Name the policy file in `policies`."
+  );
+}
 
 /**
  * Why the Runtime cannot take a copy of the policy file `file`, shown as `shown`, beside its
