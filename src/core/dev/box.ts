@@ -8,7 +8,6 @@ import { requireTool } from "../../io/exec";
 import { BOX_INSTALL_HINT } from "../project/backends/boxRelease";
 import { boxDevPolicyFileCopies } from "../project/boxNetworkSource";
 import { boxDevSecrets, missingBoxSecretWarning, shadowedBoxSecretNote } from "./boxDevSecrets";
-import { localProfileNameNotice } from "../project/boxDevNameRecord";
 import {
   boxDevNamedProfile,
   boxDevProfileFolder,
@@ -106,16 +105,10 @@ export class BoxDevRunner implements DevRunner {
       );
     }
     await this.checkTool("box", BOX_INSTALL_HINT);
-    const bound = localProfileNameNotice(
-      input.projectRoot,
-      profileFile,
-      profileText,
-      this.processEnv,
-    );
-    if (bound !== undefined) yield { type: "status", message: bound };
     // Box always runs a dev-time copy of the profile under a name of its own, so the local
-    // profile's name stays free for build. With dev's collector on, the copy also sends the agent's
-    // spans and logs, and box's own records, to the collector (boxDevTelemetry.ts).
+    // profile's name stays free for the user's own `box run`. With dev's collector on, the copy
+    // also sends the agent's spans and logs, and box's own records, to the collector
+    // (boxDevTelemetry.ts).
     const collector = input.env?.OTEL_EXPORTER_OTLP_ENDPOINT;
     let runProfileFile: string;
     if (collector && !observabilityOff(input.runtime)) {

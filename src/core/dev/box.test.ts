@@ -681,7 +681,7 @@ describe("BoxDevRunner", () => {
       await writeFile(join(boxHome, "storage", name, ".profile-source"), `${owner}\n`);
     }
 
-    test("says that box bound the name to the local profile, and leaves the record", async () => {
+    test("leaves the record and gives no notice, because build's copy has a name of its own", async () => {
       const boxHome = await temp("agentcore-box-home-");
       const { projectRoot, runner } = await scene(true, true, {
         profile: NAMED,
@@ -693,36 +693,12 @@ describe("BoxDevRunner", () => {
       const events = await collect(runner.run({ ...input(projectRoot), env: {} }));
 
       const record = join(boxHome, "storage", "Demo-agent", ".profile-source");
-      expect(events).toContainEqual({
-        type: "status",
-        message:
-          'Box has bound the profile name "Demo-agent" to .box/agent/local/profile.toml, because ' +
-          'box ran that file. Dev runs its own copy as "Demo-agent-dev", but box refuses build\'s ' +
-          "copy of the profile for a region other than the profile's Bedrock region. To build for " +
-          `another region, remove ${record}, Box's record of that name.`,
-      });
       expect(readFileSync(record, "utf8")).toBe(`${local}\n`);
-    });
-
-    test("says nothing when the record holds another file, or there is no record", async () => {
-      const boxHome = await temp("agentcore-box-home-");
-      const { projectRoot, runner } = await scene(true, true, {
-        profile: NAMED,
-        processEnv: { BOX_HOME: boxHome },
-      });
-      await recordOf(boxHome, "Demo-agent", "/elsewhere/profile.toml");
-
-      const other = await collect(runner.run({ ...input(projectRoot), env: {} }));
-      await rm(join(boxHome, "storage"), { recursive: true, force: true });
-      const none = await collect(runner.run({ ...input(projectRoot), env: {} }));
-
-      for (const events of [other, none]) {
-        expect(
-          events.some(
-            (event) => event.type === "status" && event.message.startsWith("Box has bound"),
-          ),
-        ).toBe(false);
-      }
+      expect(
+        events.some(
+          (event) => event.type === "status" && event.message.includes(".profile-source"),
+        ),
+      ).toBe(false);
     });
   });
 
