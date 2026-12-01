@@ -1,11 +1,17 @@
 /**
  * The gateways of the project that a boxed agent calls through its runtime's Box gateway. A runtime
  * without a box gets each gateway without `boundRuntime` in `AGENTCORE_GATEWAY_<NAME>_URL`. On
- * AgentCore Runtime, the boxed agent gets the same variable, and box sends each call to the
- * gateway's host to a Box gateway target that names that gateway (`passthrough.gateway`).
+ * AgentCore Runtime, the boxed agent gets the same variable for each gateway that
+ * {@link projectGatewaysOf} gives it, and box sends each call to that gateway's host to a Box
+ * gateway target that names that gateway (`passthrough.gateway`). Box takes that host as an MCP
+ * server, so the agent can call the MCP tools of the gateway, and not its HTTP targets.
  */
 import { createHash } from "node:crypto";
-import type { AgentCoreGatewayTarget } from "../../../projectSchemas/gateway";
+import {
+  NON_MCP_TARGET_TYPES,
+  type AgentCoreGateway,
+  type AgentCoreGatewayTarget,
+} from "../../../projectSchemas/gateway";
 import { gatewayDiscoveryPrefix, type ProjectSpec } from "../../../projectSchemas/project";
 import type { ProjectRuntime } from "../../../projectSchemas/runtime";
 import type { PassthroughGatewayCheck } from "../backends/cdk/compatibility";
@@ -47,12 +53,29 @@ function projectGatewayTargetName(name: string): string {
 }
 
 /**
- * The gateways of `spec` that `runtime` calls through its Box gateway: each gateway without
- * `boundRuntime`, as the CDK library binds it to a runtime without a box. A `PRIVATE_VPC` runtime
- * gets none, and no `CUSTOM_JWT` gateway, because the Box gateway cannot get its token;
- * `add gateway` or `add runtime` gives {@link customJwtGatewayNotice} for it once. When `check`
- * does not accept `passthrough.gateway`, the runtime gets none, and one warning names them and says
- * why.
+ * Why a boxed agent on AgentCore Runtime gets no route to `gateway`, in the order build checks it;
+ * undefined when it gets one. `bound`: a Box gateway, which belongs to its runtime. `custom-jwt`:
+ * the Box gateway signs only with its IAM role, so it cannot get the gateway's token. `http-only`:
+ * each target of the gateway is an HTTP target ({@link isHttpTarget}), and box parses each POST to
+ * the gateway's host as an MCP message, so it would refuse each POST to them. The one rule for
+ * {@link projectGatewaysOf}, {@link gatewayNotices}, and the step that removes a gateway's target.
+ */
+export function unroutedReason(
+  gateway: Pick<AgentCoreGateway, "targets" | "boundRuntime" | "authorizerType">,
+): "bound" | "custom-jwt" | "http-only" | undefined {
+  if (gateway.boundRuntime !== undefined) return "bound";
+  if (gateway.authorizerType === "CUSTOM_JWT") return "custom-jwt";
+  if (isHttpOnlyGateway(gateway)) return "http-only";
+  return undefined;
+}
+
+/**
+ * The gateways of `spec` that `runtime` calls through its Box gateway: each gateway with no
+ * {@link unroutedReason}, as the CDK library binds each gateway without `boundRuntime` to a runtime
+ * without a box. A `PRIVATE_VPC` runtime gets none. `add gateway`, `add gateway-target`,
+ * `remove gateway-target`, and `add runtime` give the {@link gatewayNotices} of a gateway that gets
+ * no route, or that has HTTP targets. When `check` does not accept `passthrough.gateway`, the
+ * runtime gets none, and one warning names them and says why.
  */
 export function projectGatewaysOf(
   spec: ProjectSpec,
@@ -63,8 +86,7 @@ export function projectGatewaysOf(
   const warnings: string[] = [];
   if (runtime.containment === "PRIVATE_VPC") return { gateways, warnings };
   for (const gateway of spec.agentCoreGateways) {
-    if (gateway.boundRuntime !== undefined) continue;
-    if (gateway.authorizerType === "CUSTOM_JWT") continue;
+    if (unroutedReason(gateway) !== undefined) continue;
     gateways.push({
       name: gateway.name,
       target: projectGatewayTargetName(gateway.name),
@@ -143,13 +165,88 @@ export function gatewayList(names: readonly string[]): string {
   return quoted.length > 1 ? `${quoted.slice(0, -1).join(", ")} and ${quoted.at(-1)}` : quoted[0]!;
 }
 
-/** What `add gateway` or `add runtime` tells the user once about a `CUSTOM_JWT` gateway in a Box project. */
-export function customJwtGatewayNotice(gatewayName: string): string {
+/**
+ * What a command that writes a `CUSTOM_JWT` gateway tells the user about it in a Box project. When
+ * `httpOnly`, its targets are all HTTP targets, so `AWS_IAM` would not give it a route either.
+ */
+export function customJwtGatewayNotice(gatewayName: string, httpOnly = false): string {
   return (
     `the gateway '${gatewayName}' takes CUSTOM_JWT tokens, and a Box gateway signs only with its ` +
     `IAM role, so a boxed agent cannot call '${gatewayName}' on AgentCore Runtime, and build adds ` +
-    "no route to it. Set its authorizerType to AWS_IAM to let a boxed agent call it"
+    "no route to it. " +
+    (httpOnly
+      ? `Each target of '${gatewayName}' is an HTTP target too, and ${HTTP_UNSUPPORTED}`
+      : "Set its authorizerType to AWS_IAM to let a boxed agent call it")
   );
+}
+
+/**
+ * Whether `target` is an HTTP target, whose POSTs box refuses on the MCP route to its gateway:
+ * `httpRuntime`, or `passthrough`. A `passthrough` target with `protocolType` `MCP` counts as HTTP
+ * too: a boxed agent calls the MCP servers that a gateway's own MCP targets serve, and a chain of
+ * gateways that ends at an MCP server is out of scope.
+ */
+export function isHttpTarget(target: Pick<AgentCoreGatewayTarget, "targetType">): boolean {
+  return NON_MCP_TARGET_TYPES.includes(target.targetType);
+}
+
+/** The names of the HTTP targets of `gateway`. */
+function httpTargetsOf(gateway: Pick<AgentCoreGateway, "targets">): string[] {
+  return gateway.targets.filter(isHttpTarget).map(({ name }) => name);
+}
+
+/**
+ * Whether each target of `gateway` is an HTTP target, so a boxed agent has nothing to call through
+ * an MCP route to it. A gateway with no target yet is not: none of its POSTs would be refused, and
+ * it keeps the route for the MCP targets it may take.
+ */
+export function isHttpOnlyGateway(gateway: Pick<AgentCoreGateway, "targets">): boolean {
+  return gateway.targets.length > 0 && httpTargetsOf(gateway).length === gateway.targets.length;
+}
+
+const HTTP_UNSUPPORTED = "a boxed agent on AgentCore Runtime cannot call HTTP targets yet";
+
+/**
+ * What a command tells the user about a gateway with HTTP targets in a Box project; undefined for a
+ * gateway with another {@link unroutedReason}, which {@link gatewayNotices} gives, or with no HTTP
+ * target.
+ */
+export function httpTargetsNotice(
+  gateway: Pick<AgentCoreGateway, "name" | "targets" | "boundRuntime" | "authorizerType">,
+): string | undefined {
+  const reason = unroutedReason(gateway);
+  if (reason === "bound" || reason === "custom-jwt") return undefined;
+  const http = httpTargetsOf(gateway);
+  if (http.length === 0) return undefined;
+  const targets = `${http.length > 1 ? "targets" : "target"} ${gatewayList(http)}`;
+  const route =
+    "box routes a gateway of the project as an MCP server, and refuses each POST to it that is " +
+    "not an MCP message";
+  return reason === "http-only"
+    ? `the gateway '${gateway.name}' has only the HTTP ${targets}, so build adds no route to it: ` +
+        `${route}. ${capitalized(HTTP_UNSUPPORTED)}`
+    : `a boxed agent on AgentCore Runtime can call the MCP tools of the gateway '${gateway.name}', ` +
+        `but cannot POST to its HTTP ${targets}: ${route}. HTTP targets are not supported yet`;
+}
+
+/**
+ * The notices that a command which writes `gateway` gives in a Box project with a boxed runtime that
+ * is not `PRIVATE_VPC`: for a `CUSTOM_JWT` gateway, or one with HTTP targets. None for a Box gateway.
+ */
+export function gatewayNotices(
+  gateway: Pick<AgentCoreGateway, "name" | "targets" | "boundRuntime" | "authorizerType">,
+): string[] {
+  const reason = unroutedReason(gateway);
+  if (reason === "bound") return [];
+  if (reason === "custom-jwt") {
+    return [customJwtGatewayNotice(gateway.name, isHttpOnlyGateway(gateway))];
+  }
+  const notice = httpTargetsNotice(gateway);
+  return notice ? [notice] : [];
+}
+
+function capitalized(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 /** The `@box/agentcore` inputs that carry the URL and the host of `gateway` on the Runtime. */

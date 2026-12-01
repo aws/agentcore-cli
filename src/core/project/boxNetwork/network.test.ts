@@ -1591,6 +1591,43 @@ describe("the gateways of the project", () => {
     expect(network.failures).toEqual([]);
   });
 
+  // Box parses each POST to the gateway's host as an MCP message. A gateway with an MCP target
+  // serves MCP at /mcp, so it keeps its route, whatever its protocolType, and so does one with no
+  // target yet; one with only HTTP targets has nothing to call through it.
+  describe("by the kinds of its targets", () => {
+    const MCP_TARGET = {
+      name: "search",
+      targetType: "mcpServer",
+      endpoint: "https://search.example.com/mcp",
+    };
+    const HTTP_TARGET = {
+      name: "api",
+      targetType: "passthrough",
+      passthrough: { endpoint: "https://api.example.com", protocolType: "CUSTOM" },
+    };
+    const routed = (...gateways: Record<string, unknown>[]) =>
+      model("", {}, { gateways }).network.projectGateways?.map(({ name }) => name);
+
+    test.each([
+      ["no target", []],
+      ["only an MCP target", [MCP_TARGET]],
+      ["an MCP target and an HTTP target", [MCP_TARGET, HTTP_TARGET]],
+    ])("gives the agent a None gateway with %s", (_, targets) => {
+      expect(routed({ ...TOOLS, protocolType: "None", targets })).toEqual(["tools"]);
+    });
+
+    test.each([
+      ["passthrough", HTTP_TARGET],
+      ["httpRuntime", { name: "run", targetType: "httpRuntime", httpRuntime: { runtime: "a" } }],
+    ])(
+      "gives the agent no gateway whose targets are all HTTP targets (%s), and the next gateway still",
+      (_, target) => {
+        const front = { ...TOOLS, name: "front", protocolType: "None", targets: [target] };
+        expect(routed(front, TOOLS)).toEqual(["tools"]);
+      },
+    );
+  });
+
   test.each([
     [
       { accepts: false, reason: "refuses" },
@@ -1751,8 +1788,8 @@ describe("the gateways of the project", () => {
       expect(r.failures().map(([code]) => code)).toEqual(["UNSIGNABLE_HOST"]);
       expect(r.reasons()[0]).toContain(
         `signs requests to ${GATEWAY_HOST}, the host of an AgentCore gateway, with aws://. Build ` +
-          "signs only for the gateways of this project, and it adds the route to each of them on " +
-          "AgentCore Runtime itself, as [mcp.<gateway name>]",
+          "signs only for the gateways of this project, and on AgentCore Runtime it adds the route " +
+          "itself, as [mcp.<gateway name>], to each of them that a boxed agent can call",
       );
     },
   );

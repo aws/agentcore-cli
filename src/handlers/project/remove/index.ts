@@ -175,6 +175,9 @@ export const createRemoveProjectHandler = (config: RemoveProjectResourceConfig) 
           if (showAppCodeNotice) {
             config.io.stderr.write(`${APP_CODE_RETAINED_NOTICE}\n`);
           }
+          for (const notice of result.notices ?? []) {
+            config.io.stderr.write(`Warning: ${notice}\n`);
+          }
         },
       );
     },

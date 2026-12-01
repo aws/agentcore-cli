@@ -14,7 +14,7 @@ import { boxGatewayLogsNotice, FsProjectManager } from "./manager";
 import { newProjectSpec } from "./templates/project";
 import { defaultLogTargetNotice } from "./runtimeProfile/rules/additions";
 import { boxStartFolder, renderAwsMetadataPolicy } from "./templates/boxProfile";
-import { customJwtGatewayNotice } from "./boxNetwork/projectGateways";
+import { customJwtGatewayNotice, httpTargetsNotice } from "./boxNetwork/projectGateways";
 import { boxGatewaySpec, ProjectSpecSchema } from "../../projectSchemas/project";
 
 /**
@@ -571,6 +571,97 @@ describe("gateway targets in a Box project", () => {
     }
 
     expect(warnings).toContain(customJwtGatewayNotice("secure"));
+  });
+
+  test("add runtime gives one notice for each gateway with an HTTP target that a boxed agent would call", async () => {
+    const manager = subject();
+    const project = await createdProject(manager);
+    const spec = await specOnDisk(project);
+    const api = {
+      name: "api",
+      targetType: "passthrough",
+      passthrough: { endpoint: "https://api.example.com", protocolType: "CUSTOM" },
+    };
+    const search = {
+      name: "search",
+      targetType: "mcpServer",
+      endpoint: "https://search.example.com/mcp",
+    };
+    const gateways = {
+      front: { name: "front", authorizerType: "AWS_IAM", protocolType: "None", targets: [api] },
+      mixed: {
+        name: "mixed",
+        authorizerType: "AWS_IAM",
+        protocolType: "None",
+        targets: [search, { ...api, name: "api-2" }],
+      },
+      tools: {
+        name: "tools",
+        authorizerType: "AWS_IAM",
+        protocolType: "None",
+        targets: [{ ...search, name: "search-2" }],
+      },
+      secure: {
+        name: "secure",
+        authorizerType: "CUSTOM_JWT",
+        authorizerConfiguration: {
+          customJwtAuthorizer: {
+            discoveryUrl: "https://idp.example.com/.well-known/openid-configuration",
+            allowedAudience: ["agentcore"],
+          },
+        },
+        protocolType: "None",
+        targets: [{ ...api, name: "api-3" }],
+      },
+    };
+    spec.agentCoreGateways.push(...(Object.values(gateways) as never[]));
+    await writeFile(join(project.rootPath, "agentcore", "agentcore.json"), JSON.stringify(spec));
+
+    const warnings: string[] = [];
+    const generator = manager.addResource(project, {
+      resourceType: "runtime",
+      resourceConfig: { name: "search", language: "Python", protocol: "HTTP" },
+    } as never);
+    for (let next = await generator.next(); !next.done; next = await generator.next()) {
+      if (next.value.type === "warning") warnings.push(next.value.message);
+    }
+
+    // The CUSTOM_JWT gateway gets its own notice only, which does not tell the user to set AWS_IAM.
+    expect(warnings.filter((warning) => warning.includes("HTTP target"))).toEqual([
+      httpTargetsNotice(gateways.front as never)!,
+      httpTargetsNotice(gateways.mixed as never)!,
+      customJwtGatewayNotice("secure", true),
+    ]);
+  });
+
+  test("add gateway-target gives no notice for an HTTP target in a project with no boxed runtime", async () => {
+    const manager = subject();
+    const project = await createdProject(manager, []);
+    const spec = await specOnDisk(project);
+    spec.agentCoreGateways = spec.agentCoreGateways ?? [];
+    spec.agentCoreGateways.push({
+      name: "front",
+      authorizerType: "AWS_IAM",
+      protocolType: "None",
+      targets: [],
+    } as never);
+    await writeFile(join(project.rootPath, "agentcore", "agentcore.json"), JSON.stringify(spec));
+
+    const warnings: string[] = [];
+    const generator = manager.addResource(project, {
+      resourceType: "gateway-target",
+      gatewayName: "front",
+      resourceConfig: {
+        name: "api",
+        targetType: "passthrough",
+        passthrough: { endpoint: "https://api.example.com", protocolType: "CUSTOM" },
+      },
+    } as never);
+    for (let next = await generator.next(); !next.done; next = await generator.next()) {
+      if (next.value.type === "warning") warnings.push(next.value.message);
+    }
+
+    expect(warnings).toEqual([]);
   });
 
   test("add runtime gives the new runtime a box, its Box gateway, and its own box profile", async () => {

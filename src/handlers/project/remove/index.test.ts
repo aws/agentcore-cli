@@ -243,6 +243,70 @@ describe("project remove", () => {
     expect(io.stderr()).not.toContain("removed '");
   });
 
+  test("add gateway-target gives no Box notice for an HTTP target in a project without Box", async () => {
+    const { cleanup } = await initProject({ flags: ["--template", "agent-python-strands"] });
+    cleanups.push(cleanup);
+    await run(["add", "gateway", "--name", "tools", "--authorizer-type", "AWS_IAM"]);
+    const api = {
+      name: "api",
+      targetType: "passthrough",
+      passthrough: { endpoint: "https://api.example.com", protocolType: "CUSTOM" },
+    };
+
+    const { io } = await run([
+      "add",
+      "gateway-target",
+      "--gateway",
+      "tools",
+      "--target-configuration",
+      JSON.stringify(api),
+    ]);
+
+    expect(io.stderr()).not.toContain("HTTP target");
+  });
+
+  test("remove gateway-target warns when the gateway is left with only HTTP targets", async () => {
+    const { cleanup } = await initProject({ flags: ["--template", "agent-python-strands-box"] });
+    cleanups.push(cleanup);
+    await run(["add", "gateway", "--name", "tools", "--authorizer-type", "AWS_IAM"]);
+    await run([
+      "add",
+      "gateway-target",
+      "--gateway",
+      "tools",
+      "--name",
+      "search",
+      "--endpoint",
+      "https://search.example.com",
+    ]);
+    const api = {
+      name: "api",
+      targetType: "passthrough",
+      passthrough: { endpoint: "https://api.example.com", protocolType: "CUSTOM" },
+    };
+    await run([
+      "add",
+      "gateway-target",
+      "--gateway",
+      "tools",
+      "--target-configuration",
+      JSON.stringify(api),
+    ]);
+
+    const { io } = await run([
+      "remove",
+      "gateway-target",
+      "--gateway",
+      "tools",
+      "--name",
+      "search",
+    ]);
+
+    expect(io.stderr()).toContain(
+      "Warning: the gateway 'tools' has only the HTTP target 'api', so build adds no route to it",
+    );
+  });
+
   test.each([
     {
       resource: "gateway-target",

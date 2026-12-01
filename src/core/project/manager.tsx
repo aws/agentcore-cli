@@ -155,9 +155,12 @@ import {
   type PassthroughGatewayCheck,
 } from "./backends/cdk/compatibility";
 import {
-  customJwtGatewayNotice,
   gatewayList,
+  gatewayNotices,
+  httpTargetsNotice,
+  isHttpTarget,
   reachedGatewayNames,
+  unroutedReason,
   uncheckedBecause,
 } from "./boxNetwork/projectGateways";
 import { resolveAwsAccount } from "./backends/cdk/environment";
@@ -1193,13 +1196,21 @@ export class FsProjectManager implements ProjectManager {
       const added = newProjectSpec.agentCoreGateways.find(
         ({ name }) => name === input.resourceConfig.name,
       );
-      const boxed = newProjectSpec.runtimes.some(
-        (runtime) =>
-          runtimeRunsInBox(newProjectSpec, runtime) && runtime.containment !== "PRIVATE_VPC",
-      );
-      if (added && !added.boundRuntime && added.authorizerType === "CUSTOM_JWT" && boxed) {
-        yield { type: "warning", message: customJwtGatewayNotice(added.name) };
+      const boxed = hasBoxedRuntime(newProjectSpec);
+      for (const message of added && boxed ? gatewayNotices(added) : []) {
+        yield { type: "warning", message };
       }
+    }
+    // After the write, so a failed write gives no notice for a target that was not written. Only
+    // an HTTP target needs a notice: an MCP target only adds to what a boxed agent can call.
+    if (input.resourceType === "gateway-target") {
+      const parent = newProjectSpec.agentCoreGateways.find(
+        ({ name }) => name === input.gatewayName,
+      );
+      const http = isHttpTarget(input.resourceConfig);
+      const notice =
+        parent && http && hasBoxedRuntime(newProjectSpec) ? httpTargetsNotice(parent) : undefined;
+      if (notice) yield { type: "warning", message: notice };
     }
     // After the write, so a failed write gives no notice for a runtime that was not written.
     if (input.resourceType === "runtime") {
@@ -1213,7 +1224,8 @@ export class FsProjectManager implements ProjectManager {
       );
       yield* boxGatewayLogsWarnings(boxGateways);
       if (restoreRecord) yield { type: "step", message: `writing ${BOX_GATEWAY_TARGETS_FILE}` };
-      // A new boxed runtime cannot call a CUSTOM_JWT gateway that is in the project already.
+      // A new boxed runtime cannot call a CUSTOM_JWT gateway that is in the project already, nor
+      // the HTTP targets of a gateway.
       const runtime = newProjectSpec.runtimes.find(({ name }) => name === added);
       if (
         runtime &&
@@ -1221,8 +1233,7 @@ export class FsProjectManager implements ProjectManager {
         runtime.containment !== "PRIVATE_VPC"
       ) {
         for (const gateway of newProjectSpec.agentCoreGateways) {
-          if (gateway.boundRuntime || gateway.authorizerType !== "CUSTOM_JWT") continue;
-          yield { type: "warning", message: customJwtGatewayNotice(gateway.name) };
+          for (const message of gatewayNotices(gateway)) yield { type: "warning", message };
         }
       }
     }
@@ -1297,6 +1308,7 @@ export class FsProjectManager implements ProjectManager {
     let newSpec: unknown;
     let removedResource = input;
     let removedGateways: RemovedGateway[] = [];
+    let notices: string[] = [];
     if (input.resourceType === "policy") {
       const candidates = existingProjectSpec.policyEngines.filter((engine) =>
         engine.policies.some((policy) => policy.name === input.name),
@@ -1341,6 +1353,15 @@ export class FsProjectManager implements ProjectManager {
       const gateway = gateways[gatewayIndex]!;
       const targets = gateway.targets.filter((target) => target.name !== input.name);
       removed = targets.length !== gateway.targets.length;
+      // A gateway whose last MCP target goes has only HTTP targets left, and loses its route.
+      const left = { ...gateway, targets };
+      if (
+        unroutedReason(gateway) === undefined &&
+        unroutedReason(left) === "http-only" &&
+        hasBoxedRuntime(existingProjectSpec)
+      ) {
+        notices = gatewayNotices(left);
+      }
       // The Box gateway entry stays, even with no targets: the CLI keeps one entry for each
       // runtime so the gateway is not removed by accident.
       gateways[gatewayIndex] = { ...gateway, targets };
@@ -1384,7 +1405,8 @@ export class FsProjectManager implements ProjectManager {
       const newResources = existingResources.filter((resource) => resource.name !== input.name);
       removed = newResources.length !== existingResources.length;
       newSpec = { ...existingProjectSpec, [projectSpecKey]: newResources };
-      // Build writes a target on each Box gateway for each other gateway of the project. Such a
+      // Build writes a target on each Box gateway for each other gateway that a boxed agent calls
+      // (projectGatewaysOf). Such a
       // target goes with its gateway. A target of the user's that names it stays: the schema does
       // not check an egress- target on a Box gateway, so the next deploy stops at synth because
       // the project has no gateway of that name.
@@ -1468,6 +1490,7 @@ export class FsProjectManager implements ProjectManager {
       removedEnvKeys,
       removedResource,
       removedGateways,
+      notices,
     };
   }
 
@@ -2808,4 +2831,14 @@ function parseResource<TSchema extends z.ZodType>(
   if (!result.success)
     throw new InputValidationError(z.prettifyError(result.error), { cause: result.error });
   return result.data;
+}
+
+/**
+ * Whether `spec` has a runtime that runs in a box and is not `PRIVATE_VPC`: one that would call the
+ * other gateways of the project through its Box gateway (projectGatewaysOf).
+ */
+function hasBoxedRuntime(spec: z.infer<typeof ProjectSpecSchema>): boolean {
+  return spec.runtimes.some(
+    (runtime) => runtimeRunsInBox(spec, runtime) && runtime.containment !== "PRIVATE_VPC",
+  );
 }
