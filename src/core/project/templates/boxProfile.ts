@@ -579,11 +579,17 @@ export function renderBoxProfile(
     : `# Written by \`agentcore create\` or \`agentcore add runtime\` for ${codeFolder}: ` +
       `\`agentcore dev\` runs \`box run ${posix.relative(codeFolder, boxLocalProfileFile(runtime.runtimeName))}\` ` +
       "there, so the agent can reach no other folder of the project.";
+  const bedrockKey = bedrock && signsBedrockWithApiKey(runtime);
   const options = bedrock
     ? "[options]\n" +
       "# The AWS region `agentcore create` resolved. Change it to call Bedrock in another region\n" +
       "# under `agentcore dev`; build and deploy set the region they deploy to.\n" +
-      `bedrock.region = ${str(region)}\n\n`
+      `bedrock.region = ${str(region)}\n` +
+      (bedrockKey
+        ? "# Sign in to Bedrock with the project's Bedrock API key, in place of AWS credentials.\n" +
+          `bedrock.sign-in = ${str(BOX_BEDROCK_RUNTIME_SIGN_IN)}\n`
+        : "") +
+      "\n"
     : "";
   const denyWrite = runner.denyWrite.length > 0 ? `deny_write = ${grants(runner.denyWrite)}\n` : "";
   // box refuses to run a program from a folder that any process in the box can write, so each
@@ -594,14 +600,21 @@ export function renderBoxProfile(
           (tool) => `\n[tool.${tool}.filesystem]\ndeny_write = ${grants(runner.denyWrite)}\n`,
         ).join("")
       : "";
-  const bedrockRoute = bedrock
+  const bedrockRoute = bedrockKey
     ? `
+# Put the project's Bedrock API key on each model call, as a bearer token, in place of the
+# AWS_BEARER_TOKEN_BEDROCK that @box/bedrock reads it from. The agent gets a stand-in for it.
+[egress.${BOX_BEDROCK_API_KEY_ROUTE}]
+secret.ref = ${str(`env://${bedrockApiKeyVariable(runtime)}`)}
+`
+    : bedrock
+      ? `
 # Sign the model calls with the AWS default credential chain, as \`agentcore dev\` does without a
 # box, rather than with the Bedrock API key that @box/bedrock reads from AWS_BEARER_TOKEN_BEDROCK.
 [egress.bedrock]
 secret.ref = "aws://"
 `
-    : "";
+      : "";
   const keyedRoute = keyed ? apiKeyRouteSection(keyed, apiKeyVariable(runtime, keyed)) : "";
   const packs = list([BOX_BASE_PACK, ...(bedrock ? [BOX_BEDROCK_PACK] : [])]);
   const env = Object.entries(environment)
@@ -1063,6 +1076,28 @@ function list(values: string[]): string {
  */
 function tomlKey(key: string): string {
   return /^[A-Za-z0-9_-]+$/.test(key) ? key : str(key);
+}
+
+/**
+ * Whether the box signs a scaffolded agent's Bedrock model calls with a Bedrock API key, not AWS
+ * credentials: a LiteLLM `bedrock/` model created with an API key, which LiteLLM sends as a bearer
+ * token. The profile then routes the calls with @box/bedrock's `bedrock-api-key` route.
+ */
+export function signsBedrockWithApiKey(
+  runtime: Pick<ScaffoldRuntimeInput, "modelProvider" | "modelId" | "apiKey">,
+): boolean {
+  return (
+    runtime.modelProvider === "LiteLLM" &&
+    runtime.apiKey !== undefined &&
+    callsBedrockModel(runtime)
+  );
+}
+
+/** The variable of the project credential that holds a LiteLLM agent's Bedrock API key. */
+function bedrockApiKeyVariable(runtime: ScaffoldRuntimeInput): string {
+  return credentialEnvVarName(
+    modelProviderCredentialName(runtime.runtimeName, runtime.modelProvider),
+  );
 }
 
 /**
