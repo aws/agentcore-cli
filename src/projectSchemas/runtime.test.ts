@@ -247,36 +247,141 @@ describe("runtime custom validation", () => {
       }).success,
     ).toBe(false);
   });
-  it("enforces filesystem counts, VPC dependency, and unique mount paths", () => {
+  // Access-point (EFS / S3 Files) network-mode and platform-version rules, mirroring the service's
+  // VolumeConfigurationValidator: VPC is always allowed; PUBLIC needs V2; anything else is rejected.
+  describe("filesystem access-point mounts", () => {
+    const BYO_NETWORK_MESSAGE =
+      "efsAccessPoint and s3FilesAccessPoint filesystem mounts require networkMode: VPC, or networkMode: PUBLIC with platformVersion: V2";
     const efsAccessPoint = {
       efsAccessPoint: {
         accessPointArn:
           "arn:aws:elasticfilesystem:us-east-1:123456789012:access-point/fsap-0123456789abcdef0",
-        mountPath: "/mnt/data",
+        mountPath: "/mnt/efs",
       },
     };
-    expect(
-      ProjectRuntimeSchema.safeParse({
-        ...codeZipAgent,
-        filesystemConfigurations: [efsAccessPoint],
-      }).success,
-    ).toBe(false);
-    expect(
-      ProjectRuntimeSchema.safeParse({
-        ...codeZipAgent,
-        networkMode: "VPC",
-        networkConfig,
-        filesystemConfigurations: [{ sessionStorage: { mountPath: "/mnt/data/" } }, efsAccessPoint],
-      }).success,
-    ).toBe(false);
-    expect(
-      ProjectRuntimeSchema.safeParse({
-        ...codeZipAgent,
-        filesystemConfigurations: Array.from({ length: 6 }, (_, index) => ({
-          sessionStorage: { mountPath: `/mnt/data${index}` },
-        })),
-      }).success,
-    ).toBe(false);
+    const s3FilesAccessPoint = {
+      s3FilesAccessPoint: {
+        accessPointArn:
+          "arn:aws:s3files:us-east-1:123456789012:file-system/fs-0123456789abcdef01/access-point/fsap-0123456789abcdef1",
+        mountPath: "/mnt/s3",
+      },
+    };
+    const byoCases = [
+      ["efsAccessPoint", efsAccessPoint],
+      ["s3FilesAccessPoint", s3FilesAccessPoint],
+    ] as const;
+    const issues = (overrides: object) =>
+      ProjectRuntimeSchema.safeParse({ ...codeZipAgent, ...overrides }).error?.issues ?? [];
+    const messages = (overrides: object) => issues(overrides).map((issue) => issue.message);
+
+    it.each(byoCases)("accepts a %s mount in PUBLIC mode on V2", (_name, mount) => {
+      expect(
+        ProjectRuntimeSchema.safeParse({
+          ...codeZipAgent,
+          networkMode: "PUBLIC",
+          platformVersion: "V2",
+          filesystemConfigurations: [mount],
+        }).success,
+      ).toBe(true);
+    });
+
+    it.each(byoCases)("accepts a %s mount in VPC mode on any platform version", (_name, mount) => {
+      expect(
+        ProjectRuntimeSchema.safeParse({
+          ...codeZipAgent,
+          networkMode: "VPC",
+          networkConfig,
+          filesystemConfigurations: [mount],
+        }).success,
+      ).toBe(true);
+    });
+
+    it.each(byoCases)("rejects a %s mount in PUBLIC mode on V1", (_name, mount) => {
+      expect(
+        issues({ networkMode: "PUBLIC", platformVersion: "V1", filesystemConfigurations: [mount] }),
+      ).toContainEqual(
+        expect.objectContaining({
+          path: ["filesystemConfigurations"],
+          message: BYO_NETWORK_MESSAGE,
+        }),
+      );
+    });
+
+    it.each(byoCases)("rejects a %s mount when networkMode is omitted", (_name, mount) => {
+      // The service reads an explicit networkMode and treats unset as neither VPC nor PUBLIC, so it
+      // rejects. Unset is not an implicit PUBLIC here.
+      expect(issues({ filesystemConfigurations: [mount] })).toContainEqual(
+        expect.objectContaining({
+          path: ["filesystemConfigurations"],
+          message: BYO_NETWORK_MESSAGE,
+        }),
+      );
+    });
+
+    it("rejects a PUBLIC mount when platformVersion is omitted", () => {
+      // PUBLIC-mode access-point mounts need V2; the service resolves an unset version to V1.
+      expect(
+        issues({ networkMode: "PUBLIC", filesystemConfigurations: [efsAccessPoint] }),
+      ).toContainEqual(
+        expect.objectContaining({
+          path: ["filesystemConfigurations"],
+          message: BYO_NETWORK_MESSAGE,
+        }),
+      );
+    });
+
+    it("caps EFS access points at two", () => {
+      const mounts = Array.from({ length: 3 }, (_, index) => ({
+        efsAccessPoint: { ...efsAccessPoint.efsAccessPoint, mountPath: `/mnt/efs${index}` },
+      }));
+      expect(
+        messages({
+          networkMode: "PUBLIC",
+          platformVersion: "V2",
+          filesystemConfigurations: mounts,
+        }),
+      ).toContain("Maximum 2 efsAccessPoint configurations allowed");
+    });
+
+    it("caps S3 Files access points at two", () => {
+      const mounts = Array.from({ length: 3 }, (_, index) => ({
+        s3FilesAccessPoint: {
+          ...s3FilesAccessPoint.s3FilesAccessPoint,
+          mountPath: `/mnt/s3_${index}`,
+        },
+      }));
+      expect(
+        messages({
+          networkMode: "PUBLIC",
+          platformVersion: "V2",
+          filesystemConfigurations: mounts,
+        }),
+      ).toContain("Maximum 2 s3FilesAccessPoint configurations allowed");
+    });
+
+    it("allows at most one sessionStorage configuration", () => {
+      expect(
+        messages({
+          filesystemConfigurations: [
+            { sessionStorage: { mountPath: "/mnt/a" } },
+            { sessionStorage: { mountPath: "/mnt/b" } },
+          ],
+        }),
+      ).toContain("Maximum 1 sessionStorage configuration allowed");
+    });
+
+    it("rejects mounts that reuse a mount path across types", () => {
+      expect(
+        messages({
+          networkMode: "PUBLIC",
+          platformVersion: "V2",
+          filesystemConfigurations: [
+            { sessionStorage: { mountPath: "/mnt/efs/" } },
+            efsAccessPoint,
+          ],
+        }),
+      ).toContain("Filesystem mount paths must be unique");
+    });
   });
   it("applies the CodeBuild security-group cap only to container builds", () => {
     const securityGroups = Array.from(

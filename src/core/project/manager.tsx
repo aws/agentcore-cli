@@ -133,7 +133,11 @@ import { EvaluatorSchema } from "../../projectSchemas/evaluator";
 import { OnlineEvalConfigSchema } from "../../projectSchemas/online-eval-config";
 import { PaymentConnectorSchema, PaymentManagerSchema } from "../../projectSchemas/payment";
 import { PolicyEngineSchema, PolicySchema } from "../../projectSchemas/policy";
-import { BOX_PLATFORM_VERSION, RuntimeEndpointSchema } from "../../projectSchemas/runtime";
+import {
+  BOX_PLATFORM_VERSION,
+  RuntimeEndpointSchema,
+  type ProjectRuntime,
+} from "../../projectSchemas/runtime";
 import { defaultExportProjectName, enclosingProjectRoot, projectSpecPath } from "./fsUtils";
 import { parseArn } from "../arn";
 import {
@@ -335,6 +339,24 @@ export function isAddableInChina(kind: ChinaAddKind): boolean {
 }
 
 /**
+ * Returns true when a runtime uses the PUBLIC Preview path for EFS or S3 Files access-point mounts.
+ * China blocks this path because the preview is unavailable there; VPC access-point mounts remain valid.
+ * It deliberately does not re-check platformVersion: the runtime schema (projectSchemas/runtime.ts)
+ * only accepts a PUBLIC access-point mount when platformVersion is V2, so PUBLIC + such a mount
+ * already implies V2.
+ */
+function hasPublicByoAccessPointMount(
+  runtime: Pick<ProjectRuntime, "networkMode" | "filesystemConfigurations">,
+): boolean {
+  return (
+    runtime.networkMode === "PUBLIC" &&
+    (runtime.filesystemConfigurations ?? []).some(
+      (mount) => "efsAccessPoint" in mount || "s3FilesAccessPoint" in mount,
+    )
+  );
+}
+
+/**
  * The project spec collections deployable to a China region — the spec-file
  * counterpart of {@link CN_SUPPORTED_RESOURCE_TYPES} (toolRuntimes render as
  * Runtime resources). Any other non-empty array collection in the spec,
@@ -346,6 +368,15 @@ const CN_SUPPORTED_SPEC_COLLECTIONS = new Set([
   "agentCoreGateways",
   "toolRuntimes",
 ]);
+
+/**
+ * Shown when a runtime's PUBLIC EFS or S3 Files access-point mount is added to, or deployed
+ * to, a China (aws-cn) region. The PUBLIC-mode access-point preview is not available there;
+ * the VPC route to the same mounts keeps working.
+ */
+export const PUBLIC_BYO_ACCESS_POINT_MOUNTS_CN_MESSAGE =
+  "PUBLIC EFS and S3 Files access-point mounts are not available in China regions " +
+  "(cn-north-1, cn-northwest-1). Use VPC mode or deploy to a supported commercial region.";
 
 /**
  * Shown when a Gateway Target of type `connector` is added to, or deployed from, a
@@ -796,6 +827,9 @@ export class FsProjectManager implements ProjectManager {
     if (await this.isChinaProject(project, options.region)) {
       if (input.resourceType === "harness") {
         throw new RegionUnsupportedFeatureError(HARNESS_CN_MESSAGE);
+      }
+      if (input.resourceType === "runtime" && hasPublicByoAccessPointMount(input.resourceConfig)) {
+        throw new RegionUnsupportedFeatureError(PUBLIC_BYO_ACCESS_POINT_MOUNTS_CN_MESSAGE);
       }
       // One allowlist decides what is refused (CN_SUPPORTED_ADD_KINDS); the
       // input decides which message: a connector-backed Gateway Target gets
@@ -2116,6 +2150,14 @@ export class FsProjectManager implements ProjectManager {
     // modelProvider (BYO, provider-free, hand-edited, or scaffolded by an
     // older CLI) cannot be classified and only get an informational note.
     if (isChinaRegion(target.region)) {
+      const publicByoMountRuntimes = project.spec.runtimes.filter(hasPublicByoAccessPointMount);
+      if (publicByoMountRuntimes.length > 0) {
+        throw new RegionUnsupportedFeatureError(
+          `Cannot deploy to China region ${target.region}: ` +
+            `${publicByoMountRuntimes.map((runtime) => `runtime '${runtime.name}'`).join(", ")} uses ` +
+            `PUBLIC EFS or S3 Files access-point mounts. ${PUBLIC_BYO_ACCESS_POINT_MOUNTS_CN_MESSAGE}`,
+        );
+      }
       const bmaRuntimes = project.spec.runtimes.filter(
         (runtime) => runtime.bedrockManagedAgents === true,
       );

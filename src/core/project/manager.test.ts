@@ -19,6 +19,7 @@ import {
   credentialProviderNameEnvVarName,
 } from "../../projectSchemas/credential";
 import { boxGatewaySpec, ProjectSpecSchema } from "../../projectSchemas/project";
+import type { FilesystemConfiguration } from "../../projectSchemas/runtime";
 import { ENV_LOCAL_RELATIVE_PATH } from "./envLocal";
 import { readEnvFile } from "../../io/envFile";
 import {
@@ -30,6 +31,7 @@ import {
   LITELLM_MODEL_ID_REQUIRED_CN_MESSAGE,
   MEMORY_STRIPPED_CN_MESSAGE,
   MODEL_PROVIDER_RUNTIMES_CN_MESSAGE,
+  PUBLIC_BYO_ACCESS_POINT_MOUNTS_CN_MESSAGE,
   chinaModelProviderRestriction,
   modelProviderOverridableCnMessage,
 } from "./manager";
@@ -1268,6 +1270,26 @@ describe("FsProjectManager.addResource", () => {
   describe("China (aws-cn) deployment targets", () => {
     const MCP_PYTHON_FASTMCP = resolveRuntimeTemplateShortcut("mcp-python-fastmcp");
 
+    const EFS_ACCESS_POINT_MOUNT: FilesystemConfiguration = {
+      efsAccessPoint: {
+        accessPointArn:
+          "arn:aws:elasticfilesystem:cn-north-1:111122223333:access-point/fsap-0123456789abcdef0",
+        mountPath: "/mnt/efs",
+      },
+    };
+    const S3_FILES_ACCESS_POINT_MOUNT: FilesystemConfiguration = {
+      s3FilesAccessPoint: {
+        accessPointArn:
+          "arn:aws:s3files:cn-north-1:111122223333:file-system/fs-0123456789abcdef0/access-point/fsap-0123456789abcdef0",
+        mountPath: "/mnt/s3files",
+      },
+    };
+    // Both the add and deploy China guards cover EFS and S3 Files access-point mounts.
+    const PUBLIC_ACCESS_POINT_MOUNTS: [string, FilesystemConfiguration][] = [
+      ["EFS", EFS_ACCESS_POINT_MOUNT],
+      ["S3 Files", S3_FILES_ACCESS_POINT_MOUNT],
+    ];
+
     async function projectWithTarget(
       region: string,
       missingToolAfterCreate?: string,
@@ -1316,6 +1338,55 @@ describe("FsProjectManager.addResource", () => {
       checkedTools.length = 0;
       return { subject, project, checkedTools, deployCalls };
     }
+
+    test.each(PUBLIC_ACCESS_POINT_MOUNTS)(
+      "rejects a public %s access-point mount before scaffolding",
+      async (_label, mount) => {
+        await inTempDirectory();
+        const { subject, project, checkedTools } = await projectWithTarget(
+          "cn-north-1",
+          undefined,
+          MCP_PYTHON_FASTMCP,
+        );
+
+        await expect(
+          runAdd(subject, project, {
+            resourceType: "runtime",
+            resourceConfig: {
+              name: "cn_public_mount",
+              networkMode: "PUBLIC",
+              platformVersion: "V2",
+              filesystemConfigurations: [mount],
+              scaffoldRuntimeInput: { ...MCP_PYTHON_FASTMCP, runtimeName: "cn_public_mount" },
+            },
+          }),
+        ).rejects.toThrow(
+          new RegionUnsupportedFeatureError(PUBLIC_BYO_ACCESS_POINT_MOUNTS_CN_MESSAGE),
+        );
+
+        expect(checkedTools).toEqual([]);
+      },
+    );
+
+    test("lets a VPC-mode EFS access-point mount past the China gate at add", async () => {
+      await inTempDirectory();
+      const { subject, project } = await projectWithTarget("cn-north-1", "uv", MCP_PYTHON_FASTMCP);
+
+      // The China guard blocks only PUBLIC access-point mounts; a VPC mount gets past it to the
+      // dependency checks, which stop on the injected missing tool rather than the region gate.
+      await expect(
+        runAdd(subject, project, {
+          resourceType: "runtime",
+          resourceConfig: {
+            name: "cn_vpc_mount",
+            networkMode: "VPC",
+            networkConfig: { subnets: ["subnet-12345678"], securityGroups: ["sg-12345678"] },
+            filesystemConfigurations: [EFS_ACCESS_POINT_MOUNT],
+            scaffoldRuntimeInput: { ...MCP_PYTHON_FASTMCP, runtimeName: "cn_vpc_mount" },
+          },
+        }),
+      ).rejects.toThrow("uv is missing");
+    });
 
     test("rejects a model-provider template before scaffolding", async () => {
       await inTempDirectory();
@@ -1533,7 +1604,10 @@ describe("FsProjectManager.addResource", () => {
           bedrockManagedAgents?: boolean;
           tags?: Record<string, string>;
           additionalPolicies?: string[];
+          networkMode?: string;
+          networkConfig?: unknown;
           platformVersion?: string;
+          filesystemConfigurations?: unknown[];
         }[];
         harnesses: unknown[];
         memories?: unknown[];
@@ -1564,6 +1638,50 @@ describe("FsProjectManager.addResource", () => {
         return { steps, error };
       }
     }
+
+    test.each(PUBLIC_ACCESS_POINT_MOUNTS)(
+      "deploy to a China target rejects a public %s access-point mount",
+      async (_label, mount) => {
+        await inTempDirectory();
+        const { subject, project, deployCalls } = await projectWithTarget(
+          "cn-north-1",
+          undefined,
+          MCP_PYTHON_FASTMCP,
+        );
+        await editSpec(project, (spec) => {
+          spec.runtimes[0]!.networkMode = "PUBLIC";
+          spec.runtimes[0]!.platformVersion = "V2";
+          spec.runtimes[0]!.filesystemConfigurations = [mount];
+        });
+
+        const { error } = await deployOutcome(subject, project);
+        expect(error).toBeInstanceOf(RegionUnsupportedFeatureError);
+        expect(String(error)).toContain("runtime 'mcp_python_fastmcp'");
+        expect(String(error)).toContain(PUBLIC_BYO_ACCESS_POINT_MOUNTS_CN_MESSAGE);
+        expect(deployCalls).toEqual([]);
+      },
+    );
+
+    test("deploy to a China target allows a VPC-mode EFS access-point mount", async () => {
+      await inTempDirectory();
+      const { subject, project, deployCalls } = await projectWithTarget(
+        "cn-north-1",
+        undefined,
+        MCP_PYTHON_FASTMCP,
+      );
+      await editSpec(project, (spec) => {
+        spec.runtimes[0]!.networkMode = "VPC";
+        spec.runtimes[0]!.networkConfig = {
+          subnets: ["subnet-12345678"],
+          securityGroups: ["sg-12345678"],
+        };
+        spec.runtimes[0]!.filesystemConfigurations = [EFS_ACCESS_POINT_MOUNT];
+      });
+
+      const { error } = await deployOutcome(subject, project);
+      expect(error).toBeUndefined();
+      expect(deployCalls).toHaveLength(1);
+    });
 
     test("deploy to a China target hard-fails on a persisted commercial model provider", async () => {
       await inTempDirectory();
