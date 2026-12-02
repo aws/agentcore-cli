@@ -26,7 +26,7 @@ on:
         description: aws/agentcore-l3-cdk-constructs ref the Box tests deploy with (branch, tag, or commit)
         required: false
         type: string
-        default: box-integration
+        default: v1.x
       region:
         description: AWS region to deploy and test in; empty uses the E2E_REGION variable, else us-east-1
         required: false
@@ -52,7 +52,7 @@ on:
       l3Ref:
         description: aws/agentcore-l3-cdk-constructs ref the Box tests deploy with (branch, tag, or commit)
         type: string
-        default: box-integration
+        default: v1.x
       region:
         description: AWS region to deploy and test in; empty uses the E2E_REGION variable, else us-east-1
         type: string
@@ -218,7 +218,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: aws/agentcore-l3-cdk-constructs
-          ref: ${{ inputs.l3Ref || 'box-integration' }}
+          ref: ${{ inputs.l3Ref || 'v1.x' }}
           token: ${{ steps.l3-token.outputs.token }}
           path: .l3-cdk
           # Leave no token in .l3-cdk/.git for later steps.
