@@ -2,7 +2,7 @@
 
 # AgentCore CLI command reference
 
-This reference was generated from `agentcore --help` for version `1.5.0`.
+This reference was generated from `agentcore --help` for version `1.6.0`.
 
 ## Table of contents
 
@@ -341,7 +341,7 @@ add a Runtime to the current project
 - `--lifecycle-configuration <lifecycle-configuration>`: session idle timeout and instance lifetime configuration (JSON)
 - `--resource-configurations <resource-configurations>`: committed per-session memory baseline, e.g. [{"minimumMemoryInMiB":4096}] (JSON, V2 only)
 - `--hooks-configuration <hooks-configuration>`: lifecycle hooks, e.g. a build warmup hook (JSON, V2 only)
-- `--filesystem-configurations <filesystem-configurations>`: filesystem mount configurations (JSON); an s3BucketMount needs --platform-version V2
+- `--filesystem-configurations <filesystem-configurations>`: filesystem mount configurations (JSON); EFS and S3 Files access-point mounts use VPC, or --network-mode PUBLIC with --platform-version V2 (Preview, commercial Regions only)
 - `--role-arn <role-arn>`: IAM role ARN that provides permissions for the Runtime
 - `--additional-policies <additional-policies...>`: additional IAM policy ARNs or policy document paths for the execution role
 - `--authorizer-type <authorizer-type>`: inbound authorizer type (AWS\_IAM or CUSTOM\_JWT)
