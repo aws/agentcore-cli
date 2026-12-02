@@ -20,7 +20,7 @@ const TRACE: SessionTrace = {
   toolCallSpanIds: [],
 };
 
-function makeClient() {
+function makeClient(evaluatorLevel: "SESSION" | "TRACE" | "TOOL_CALL" = "SESSION") {
   const evaluateInputs: unknown[] = [];
   const batchInputs: unknown[] = [];
   const warnings: string[] = [];
@@ -35,7 +35,7 @@ function makeClient() {
     control: () => ({
       send: async (command: unknown) => {
         if (command instanceof GetEvaluatorCommand) {
-          return { evaluatorId: "evaluator-1", level: "SESSION" };
+          return { evaluatorId: "evaluator-1", level: evaluatorLevel };
         }
         throw new Error(`unexpected control command: ${(command as object).constructor.name}`);
       },
@@ -86,6 +86,7 @@ describe("on-demand evaluation ground truth", () => {
 
   test("warns when a reference session does not have an evaluation target", async () => {
     const { client, evaluateInputs, warnings } = makeClient();
+    const emittedWarnings: string[] = [];
     const reference: EvaluationReferenceInput = {
       context: { spanContext: { sessionId: "other-session" } },
       expectedResponse: { text: "expected" },
@@ -94,6 +95,7 @@ describe("on-demand evaluation ground truth", () => {
     await client.evaluate(
       { traces: [TRACE], evaluatorIds: ["evaluator-1"], groundTruth: [reference] },
       OPTIONS,
+      (message) => emittedWarnings.push(message),
     );
 
     expect(evaluateInputs).toHaveLength(1);
@@ -101,6 +103,40 @@ describe("on-demand evaluation ground truth", () => {
     expect(warnings).toEqual([
       "ground-truth entries reference sessions not evaluated: other-session",
     ]);
+    expect(emittedWarnings).toEqual(warnings);
+  });
+
+  test("warns and skips Evaluate when a session has no tool-call spans for a TOOL_CALL evaluator", async () => {
+    const { client, evaluateInputs, warnings } = makeClient("TOOL_CALL");
+    const emittedWarnings: string[] = [];
+    const reference: EvaluationReferenceInput = {
+      context: { spanContext: { sessionId: "session-1" } },
+      expectedResponse: { text: "expected" },
+    };
+
+    const result = await client.evaluate(
+      { traces: [TRACE], evaluatorIds: ["evaluator-1"], groundTruth: [reference] },
+      OPTIONS,
+      (message) => emittedWarnings.push(message),
+    );
+
+    expect(evaluateInputs).toHaveLength(0);
+    expect(result).toEqual({ sessionsRequested: 1, sessionsEvaluated: 0, results: [] });
+    expect(warnings).toEqual(["ground-truth entries reference sessions not evaluated: session-1"]);
+    expect(emittedWarnings).toEqual(warnings);
+  });
+
+  test("rejects '[null]' on-demand ground-truth entry before calling Evaluate", async () => {
+    const { client, evaluateInputs } = makeClient();
+    const groundTruth = [null] as unknown as EvaluationReferenceInput[];
+
+    const error = await client
+      .evaluate({ traces: [TRACE], evaluatorIds: ["evaluator-1"], groundTruth }, OPTIONS)
+      .catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(InputValidationError);
+    expect((error as Error).message).toMatch(/--ground-truth.*entry 0/);
+    expect(evaluateInputs).toHaveLength(0);
   });
 
   test("attaches matching references to their session evaluation", async () => {
@@ -137,6 +173,43 @@ describe("batch evaluation ground truth", () => {
         OPTIONS,
       ),
     ).rejects.toThrow(/entry 0 is missing sessionId/);
+    expect(batchInputs).toHaveLength(0);
+  });
+
+  test("rejects non-array '{}' and '[null]' batch ground-truth entries before starting the job", async () => {
+    const { client, batchInputs } = makeClient();
+    const source = {
+      origin: "raw",
+      dataSourceConfig: {},
+    } as unknown as SessionSourceValue;
+
+    const objectError = await client
+      .startBatchEvaluation(
+        {
+          name: "eval-1",
+          evaluatorIds: ["evaluator-1"],
+          source,
+          groundTruth: {} as unknown as SessionMetadataShape[],
+        },
+        OPTIONS,
+      )
+      .catch((caught: unknown) => caught);
+    expect(objectError).toBeInstanceOf(InputValidationError);
+    expect((objectError as Error).message).toMatch(/--ground-truth/);
+
+    const nullEntryError = await client
+      .startBatchEvaluation(
+        {
+          name: "eval-1",
+          evaluatorIds: ["evaluator-1"],
+          source,
+          groundTruth: [null] as unknown as SessionMetadataShape[],
+        },
+        OPTIONS,
+      )
+      .catch((caught: unknown) => caught);
+    expect(nullEntryError).toBeInstanceOf(InputValidationError);
+    expect((nullEntryError as Error).message).toMatch(/--ground-truth.*entry 0/);
     expect(batchInputs).toHaveLength(0);
   });
 });
