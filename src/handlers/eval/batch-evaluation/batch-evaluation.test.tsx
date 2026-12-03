@@ -430,6 +430,23 @@ describe("eval batch-evaluation evaluate --output-config", () => {
     ).rejects.toThrow(/only one option may read from stdin.*'--output-config'.*'--ground-truth'/);
     expect(core.eval.calls).toEqual([]);
   });
+
+  test("rejects non-array --ground-truth '{}' before any SDK call", async () => {
+    const core = new TestCoreClient();
+    const io = testIO();
+    const root = createRootHandler(core, {
+      io: io.io,
+      logger: createSilentLogger(),
+      globalConfigAccessor: new TestGlobalConfigAccessor(),
+    });
+    const error = await root
+      .route(["node", "agentcore", ...BASE, "--ground-truth", "{}", "--region", "us-west-2"])
+      .catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(InputValidationError);
+    expect((error as Error).message).toMatch(/--ground-truth/);
+    expect(core.eval.calls).toEqual([]);
+  });
 });
 
 describe("eval batch-evaluation simulate --endpoint and --output-config", () => {

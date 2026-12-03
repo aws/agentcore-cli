@@ -3,7 +3,7 @@ import type { EvaluationReferenceInput } from "@aws-sdk/client-bedrock-agentcore
 import { createHandler, flag } from "../../../../router";
 import { InputValidationError } from "../../../../errors";
 import { JsonRendererKey } from "../../../../tui";
-import type { AppIO } from "../../../../io";
+import { warn, type AppIO } from "../../../../io";
 import type { Core } from "../../../types";
 import type { InvokedSession } from "../../types";
 import { coreOptsFromCtx } from "../../../utils";
@@ -25,7 +25,7 @@ Example:
 
   --payload-template '{"messages":[{"role":"user","content":"{input}"}],"stream":false}'`;
 
-export const createSimulateOnDemandHandler = (core: Core, _io: AppIO) =>
+export const createSimulateOnDemandHandler = (core: Core, io: AppIO) =>
   createHandler({
     name: "simulate",
     description: "replay a dataset against a Runtime, then evaluate the sessions client-side",
@@ -114,7 +114,11 @@ export const createSimulateOnDemandHandler = (core: Core, _io: AppIO) =>
         const groundTruth = replay.sessions.flatMap((s) =>
           toReferenceInputs(s, traceIdsBySession.get(s.sessionId) ?? []),
         );
-        const result = await core.eval.evaluate({ traces, evaluatorIds, groundTruth }, opts);
+        const result = await core.eval.evaluate(
+          { traces, evaluatorIds, groundTruth },
+          opts,
+          (message) => warn(io, message),
+        );
 
         ctx.require(JsonRendererKey).renderJson({
           ...result,
