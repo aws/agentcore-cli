@@ -1,7 +1,7 @@
 name: PR Automation
 
 on:
-  pull_request_target:
+  pull_request:
     branches: [v0.x, v1.x, 'feat/**']
     types: [opened, reopened, edited, synchronize, labeled]
   workflow_dispatch:
@@ -19,13 +19,12 @@ on:
 jobs:
   size-title:
     if: |
-      github.event_name == 'pull_request_target' &&
+      github.event_name == 'pull_request' &&
       contains(fromJSON('["opened","reopened","edited","synchronize"]'), github.event.action)
     permissions:
       contents: read
       pull-requests: write
-      statuses: write
-    uses: aws/agentcore-devx-devtools/.github/workflows/reusable-pr-size-title.yml@458c0a684af0f9e3a013ec05cd23851def4f9cab
+    uses: aws/agentcore-devx-devtools/.github/workflows/reusable-pr-size-title.yml@aab0dea311bb3aea2818fa7ca4fe00529694a63d
     with:
       runner: codebuild
     secrets: inherit
@@ -34,7 +33,7 @@ jobs:
     if: |
       (github.event_name == 'workflow_dispatch' && inputs.automation == 'security-review') ||
       (
-        github.event_name == 'pull_request_target' &&
+        github.event_name == 'pull_request' &&
         contains(fromJSON('["opened","reopened","synchronize","labeled"]'), github.event.action)
       )
     permissions:
@@ -42,7 +41,7 @@ jobs:
       pull-requests: write
       issues: write
       contents: read
-    uses: aws/agentcore-devx-devtools/.github/workflows/reusable-pr-security-review.yml@51d084b0bf4585725bf370f31cd1e30c4dddfd93
+    uses: aws/agentcore-devx-devtools/.github/workflows/reusable-pr-security-review.yml@aab0dea311bb3aea2818fa7ca4fe00529694a63d
     with:
       runner: codebuild
       pr_number: ${{ inputs.pr_number || format('{0}', github.event.pull_request.number) }}
@@ -53,7 +52,7 @@ jobs:
     if: |
       (github.event_name == 'workflow_dispatch' && inputs.automation == 'harness-review') ||
       (
-        github.event_name == 'pull_request_target' &&
+        github.event_name == 'pull_request' &&
         contains(fromJSON('["opened","reopened"]'), github.event.action)
       )
     permissions:
@@ -61,7 +60,7 @@ jobs:
       pull-requests: write
       issues: write
       contents: read
-    uses: aws/agentcore-devx-devtools/.github/workflows/reusable-pr-ai-review.yml@4b3972e790e4cc312ddf6f1909a0b6ca8a749506
+    uses: aws/agentcore-devx-devtools/.github/workflows/reusable-pr-ai-review.yml@aab0dea311bb3aea2818fa7ca4fe00529694a63d
     with:
       runner: codebuild
       pr_url: >-

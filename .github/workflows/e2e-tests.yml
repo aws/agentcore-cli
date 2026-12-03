@@ -8,7 +8,7 @@ on:
       cdk_branch:
         description: 'CDK repo branch to build from (default: v0.x)'
         default: 'v0.x'
-  pull_request_target:
+  pull_request:
     branches: [v0.x, feat/**]
     # Skip E2E on changes that can't affect agent behavior (e.g. docs-only PRs).
     # Only run when CLI source, e2e/browser tests, packaging, or the e2e
@@ -40,7 +40,7 @@ permissions:
 jobs:
   authorize:
     runs-on: codebuild-agentcore-e2e-${{ github.run_id }}-${{ github.run_attempt }}
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request_target'
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
     permissions:
       id-token: write
       contents: read
@@ -50,14 +50,14 @@ jobs:
       # Manual workflow_dispatch is always authorized and never consults the
       # allowlist, so only fetch AUTHORIZED_USERS / run the gate for PR events.
       - name: Fetch secrets from Secrets Manager
-        if: github.event_name == 'pull_request_target'
+        if: github.event_name == 'pull_request'
         uses: aws/agentcore-devx-devtools/.github/actions/fetch-secrets@31aa3b031a86664e29861d68956e44b07cf21a74
         with:
           role-arn: ${{ secrets.WORKFLOW_SECRETS_READER_ROLE_ARN }}
           repo: AUTHORIZED_USERS
       - name: Check authorization
         id: authz
-        if: github.event_name == 'pull_request_target'
+        if: github.event_name == 'pull_request'
         uses: aws/agentcore-devx-devtools/.github/actions/check-authorized-user@31aa3b031a86664e29861d68956e44b07cf21a74
         with:
           subject: ${{ github.event.pull_request.user.login }}
@@ -68,8 +68,8 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           IS_AUTHORIZED: ${{ steps.authz.outputs.is-authorized }}
           # Gate on the PR AUTHOR (whose code this is), NOT github.actor (who triggered the run).
-          # On pull_request_target a trusted actor (e.g. a maintainer pushing to a fork PR) triggering
-          # a run must NOT cause an untrusted author's fork code to execute with our AWS role/secrets.
+          # A trusted actor triggering a run must NOT cause an untrusted author's code to execute
+          # with our AWS role/secrets.
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
         run: |
           if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
@@ -108,11 +108,6 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
-          # Safe because the `authorize` job above gates on the PR AUTHOR being in AUTHORIZED_USERS:
-          # external authors skip at the gate, so only trusted authors' code is ever checked out here.
-          # Needed because authorized maintainers routinely open PRs from their own forks, and
-          # checkout@v7 otherwise refuses fork-PR checkout in pull_request_target.
-          allow-unsafe-pr-checkout: true
       - uses: actions/setup-node@v7
         with:
           node-version: '20.x'
