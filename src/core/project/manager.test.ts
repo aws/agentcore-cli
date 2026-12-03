@@ -2262,6 +2262,186 @@ describe("FsProjectManager.addResource", () => {
         }),
       ).rejects.toThrow("uv is missing");
     });
+
+    async function collectAddEvents(
+      iterator: AsyncGenerator<ProjectEvent, Project>,
+    ): Promise<{ steps: string[]; warnings: string[]; project?: Project; error?: unknown }> {
+      const steps: string[] = [];
+      const warnings: string[] = [];
+      try {
+        for (;;) {
+          const next = await iterator.next();
+          if (next.done) return { steps, warnings, project: next.value };
+          if (next.value.type === "step") steps.push(next.value.message);
+          else if (next.value.type === "warning") warnings.push(next.value.message);
+        }
+      } catch (error) {
+        return { steps, warnings, error };
+      }
+    }
+
+    async function projectWithTargets(
+      targets: readonly { name: string; region: string }[],
+      missingToolAfterCreate?: string,
+    ) {
+      const created = await projectWithTarget(targets[0]!.region, missingToolAfterCreate);
+      await writeFile(
+        join(created.project.rootPath, "agentcore", "aws-targets.json"),
+        JSON.stringify(
+          targets.map((t) => ({ name: t.name, account: "111122223333", region: t.region })),
+        ),
+      );
+      return created;
+    }
+
+    test("allows adding China-unsupported resource kinds in a mixed-partition project with a warning", async () => {
+      await inTempDirectory();
+      const { subject, project } = await projectWithTargets([
+        { name: "prod", region: "us-east-1" },
+        { name: "cn", region: "cn-north-1" },
+      ]);
+
+      const memSpec = getDefaultMemorySpec("mixed_mem");
+      const memResult = await collectAddEvents(
+        subject.addResource(project, {
+          resourceType: "memory",
+          resourceConfig: memSpec,
+        }),
+      );
+      expect(memResult.error).toBeUndefined();
+      expect(memResult.project?.spec.memories.map((m) => m.name)).toContain(memSpec.name);
+      expect(memResult.warnings).toHaveLength(1);
+      expect(memResult.warnings[0]).toContain("'cn' (cn-north-1)");
+      expect(memResult.warnings[0]).toContain("'memory'");
+
+      const refreshed = (await subject.resolve({ filePath: project.rootPath }))!;
+      await runAdd(subject, refreshed, {
+        resourceType: "gateway",
+        resourceConfig: {
+          name: "gw",
+          targets: [],
+          authorizerType: "AWS_IAM",
+          protocolType: "None",
+          enableSemanticSearch: false,
+          exceptionLevel: "NONE",
+        },
+      });
+      const gwOwner = (await subject.resolve({ filePath: project.rootPath }))!;
+      const connResult = await collectAddEvents(
+        subject.addResource(gwOwner, {
+          resourceType: "gateway-target",
+          gatewayName: "gw",
+          resourceConfig: {
+            name: "web",
+            targetType: "connector",
+            connectorId: "web-search",
+            configurations: [{ name: "WebSearch", parameterValues: { maxResults: 10 } }],
+          },
+        }),
+      );
+      expect(connResult.error).toBeUndefined();
+      expect(connResult.warnings).toHaveLength(1);
+      expect(connResult.warnings[0]).toContain("'cn' (cn-north-1)");
+      expect(connResult.warnings[0]).toContain("'web-search'");
+
+      const harnessResult = await collectAddEvents(
+        subject.addResource(gwOwner, {
+          resourceType: "harness",
+          resourceConfig: {
+            name: "mixed_harness",
+            model: { provider: "bedrock" },
+          },
+          apiKey: "sk-test",
+        } as AddResourceInput),
+      );
+      expect(harnessResult.error).toBeInstanceOf(InputValidationError);
+      expect(harnessResult.warnings).toHaveLength(1);
+      expect(harnessResult.warnings[0]).toContain("'cn' (cn-north-1)");
+      expect(harnessResult.warnings[0]).toContain("Harness projects are not available");
+    });
+
+    test("allows adding a runtime with a China-blocked provider or memory in a mixed-partition project without stripping memory", async () => {
+      await inTempDirectory();
+      const { subject, project } = await projectWithTargets(
+        [
+          { name: "prod", region: "us-east-1" },
+          { name: "cn", region: "cn-north-1" },
+        ],
+        "uv",
+      );
+
+      const blockedResult = await collectAddEvents(
+        subject.addResource(project, {
+          resourceType: "runtime",
+          resourceConfig: {
+            name: "mixed_strands",
+            scaffoldRuntimeInput: { ...AGENT_PYTHON_STRANDS, runtimeName: "mixed_strands" },
+          },
+        }),
+      );
+      expect(String(blockedResult.error)).toContain("uv is missing");
+      expect(blockedResult.steps.join("\n")).not.toContain(MEMORY_STRIPPED_CN_MESSAGE);
+      expect(blockedResult.warnings).toHaveLength(2);
+      expect(blockedResult.warnings[0]).toContain("'cn' (cn-north-1)");
+      expect(blockedResult.warnings[0]).toContain("Amazon Bedrock is not accessible");
+      expect(blockedResult.warnings[1]).toContain("'cn' (cn-north-1)");
+      expect(blockedResult.warnings[1]).toContain("default memory is not available");
+
+      const allowedResult = await collectAddEvents(
+        subject.addResource(project, {
+          resourceType: "runtime",
+          resourceConfig: {
+            name: "mixed_mcp",
+            scaffoldRuntimeInput: { ...MCP_PYTHON_FASTMCP, runtimeName: "mixed_mcp" },
+          },
+        }),
+      );
+      expect(String(allowedResult.error)).toContain("uv is missing");
+      expect(allowedResult.warnings.join("\n")).not.toContain("cn-north-1");
+    });
+
+    test("warns instead of blocking a PUBLIC access-point mount in a mixed-partition project", async () => {
+      await inTempDirectory();
+      const { subject, project } = await projectWithTargets(
+        [
+          { name: "prod", region: "us-east-1" },
+          { name: "cn", region: "cn-north-1" },
+        ],
+        "uv",
+      );
+
+      const mountResult = await collectAddEvents(
+        subject.addResource(project, {
+          resourceType: "runtime",
+          resourceConfig: {
+            name: "mixed_public_mount",
+            networkMode: "PUBLIC",
+            platformVersion: "V2",
+            filesystemConfigurations: [EFS_ACCESS_POINT_MOUNT],
+            scaffoldRuntimeInput: { ...MCP_PYTHON_FASTMCP, runtimeName: "mixed_public_mount" },
+          },
+        }),
+      );
+      expect(String(mountResult.error)).toContain("uv is missing");
+      expect(mountResult.warnings).toHaveLength(1);
+      expect(mountResult.warnings[0]).toContain("'cn' (cn-north-1)");
+      expect(mountResult.warnings[0]).toContain(PUBLIC_BYO_ACCESS_POINT_MOUNTS_CN_MESSAGE);
+    });
+
+    test("still rejects China-unsupported resources when every target is in China", async () => {
+      await inTempDirectory();
+      const { subject, project } = await projectWithTargets([
+        { name: "cn-east", region: "cn-north-1" },
+        { name: "cn-west", region: "cn-northwest-1" },
+      ]);
+
+      await expect(
+        runAdd(subject, project, {
+          resourceType: "memory",
+          resourceConfig: getDefaultMemorySpec("cn_only_mem"),
+        }),
+      ).rejects.toThrow(new RegionUnsupportedFeatureError(cnUnsupportedResourceMessage("memory")));
+    });
   });
 });
 
