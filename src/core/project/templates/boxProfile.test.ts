@@ -354,6 +354,7 @@ describe("renderBoxProfile", () => {
     "environment-python-bma",
     "agent-typescript-strands",
     "agent-typescript-vercel",
+    "agent-typescript-mastra",
     "agent-python-strands",
     "agent-python-strands-container",
     "agent-python-langchain",
@@ -488,6 +489,7 @@ describe("startsInBoxOnCodeZip", () => {
     ["agent-python-strands", false],
     ["mcp-python-fastmcp", false],
     ["agent-typescript-strands", false],
+    ["agent-typescript-mastra", false],
   ])("%s starts in a box on CodeZip: %p", (name, starts) => {
     expect(startsInBoxOnCodeZip(resolveRuntimeTemplateShortcut(name))).toBe(starts);
   });

@@ -148,6 +148,12 @@ const RUNTIME_TEMPLATES: RuntimeTemplateTestCase[] = [
     payload: { prompt: "Reply with a short greeting." },
   },
   {
+    name: "agent_ts_mastra",
+    template: "agent-typescript-mastra",
+    protocol: "HTTP" as const,
+    payload: { prompt: "Reply with a short greeting." },
+  },
+  {
     name: "mcp_python_fastmcp",
     template: "mcp-python-fastmcp",
     protocol: "MCP" as const,

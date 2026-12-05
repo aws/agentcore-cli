@@ -15,7 +15,7 @@
   [LiteLLM model](https://docs.litellm.ai/docs/providers) — no default model id is applied
   there, and the `bedrock/` LiteLLM prefix (which routes to Amazon Bedrock) is rejected — or
   an OpenAI-compatible endpoint with a base URL and model id on any strands template
-  including `agent-typescript-strands`, pointing the OpenAI client at an OpenAI-compatible
+  including `agent-typescript-strands`, or `agent-typescript-mastra`, pointing the OpenAI client at an OpenAI-compatible
   endpoint such as `https://api.deepseek.com/v1` (`open_ai` itself is rejected there like the
   other providers, since it calls api.openai.com). The scaffolded runtime records `modelProvider`
   and, for LiteLLM, `modelId` in `agentcore.json` so deploys can re-check this. In a China
