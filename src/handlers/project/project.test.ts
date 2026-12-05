@@ -403,6 +403,38 @@ describe("project create", () => {
     ]);
   });
 
+  test("agent-typescript-mastra keeps its Bedrock default without the identity module", async () => {
+    const { path: directory, cleanup } = await inTempDirectory();
+    cleanups.push(cleanup);
+    await run([
+      "create",
+      "--name",
+      "MastraAgent",
+      "--template",
+      "agent-typescript-mastra",
+      "--skip-install",
+      "--skip-git",
+    ]);
+    const appRoot = join(directory, "MastraAgent", "app", "agent");
+    const main = await Bun.file(join(appRoot, "main.ts")).text();
+    expect(main).toContain("from '@mastra/core/agent'");
+    const loadModel = await Bun.file(join(appRoot, "model", "load.ts")).text();
+    expect(loadModel).toContain("from '@ai-sdk/amazon-bedrock'");
+    expect(loadModel).toContain(`'${DEFAULT_MODEL_IDS.Bedrock}'`);
+    expect(loadModel).not.toContain("getApiKey");
+    expect(existsSync(join(appRoot, "model", "apiKey.ts"))).toBe(false);
+    const pkg = await Bun.file(join(appRoot, "package.json")).json();
+    expect(Object.keys(pkg.dependencies)).toEqual([
+      "@ai-sdk/amazon-bedrock",
+      "@aws-sdk/credential-providers",
+      "@mastra/core",
+      "ai",
+      "bedrock-agentcore",
+      "tsx",
+      "zod",
+    ]);
+  });
+
   test("scaffolds a Container agent from the strands -container template", async () => {
     const { path: directory, cleanup } = await inTempDirectory();
     cleanups.push(cleanup);

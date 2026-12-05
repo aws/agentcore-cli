@@ -104,6 +104,7 @@ const MODEL_TEMPLATES = [
   { template: "agent-python-strands" },
   { template: "agent-python-strands-container" },
   { template: "agent-typescript-strands" },
+  { template: "agent-typescript-mastra" },
   { template: "a2a-python-strands" },
   { template: "agui-python-strands" },
   { template: "agent-python-strands-box", box: true },
