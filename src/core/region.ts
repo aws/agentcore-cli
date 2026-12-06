@@ -25,23 +25,29 @@ export async function regionFromConfigFile(
   }
 
   // In ~/.aws/config the default profile is "[default]" and named profiles are
-  // "[profile name]".
+  // "[profile name]". The SDK also reads "[profile default]" as the default
+  // profile, and when both are present it uses "[profile default]" alone, so the
+  // candidates are listed in the SDK's order of preference.
   const profile = env.AWS_PROFILE || "default";
-  const wanted = profile === "default" ? "default" : `profile ${profile}`;
+  const wanted = profile === "default" ? ["profile default", "default"] : [`profile ${profile}`];
 
-  let inSection = false;
+  const regions = new Map<string, string | undefined>();
+  let section: string | undefined;
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.replace(/(^|\s)[#;].*$/, "").trim();
     if (line.startsWith("[") && line.endsWith("]")) {
-      inSection = line.slice(1, -1).trim() === wanted;
+      const name = line.slice(1, -1).trim();
+      section = wanted.includes(name) ? name : undefined;
+      if (section !== undefined && !regions.has(section)) regions.set(section, undefined);
       continue;
     }
-    if (inSection) {
+    if (section !== undefined && regions.get(section) === undefined) {
       const value = /^region\s*=\s*(.*)$/.exec(line)?.[1]?.trim();
-      if (value) return value;
+      if (value) regions.set(section, value);
     }
   }
-  return undefined;
+  const found = wanted.find((name) => regions.has(name));
+  return found === undefined ? undefined : regions.get(found);
 }
 
 /**

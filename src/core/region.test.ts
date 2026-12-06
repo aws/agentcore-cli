@@ -102,6 +102,23 @@ describe("regionFromConfigFile", () => {
     },
   );
 
+  // The SDK reads "[profile default]" as the default profile and prefers it to "[default]",
+  // so the CLI must resolve the same region the SDK's credentials come from.
+  test("reads the default profile written as [profile default]", async () => {
+    const config = await configFile("[profile default]\nregion = eu-west-1\n");
+
+    expect(await regionFromConfigFile({ AWS_CONFIG_FILE: config })).toBe("eu-west-1");
+  });
+
+  test.each([
+    "[default]\nregion = us-west-2\n\n[profile default]\nregion = eu-west-1\n",
+    "[profile default]\nregion = eu-west-1\n\n[default]\nregion = us-west-2\n",
+  ])("takes [profile default] over [default] wherever it is in the file", async (text) => {
+    const config = await configFile(text);
+
+    expect(await regionFromConfigFile({ AWS_CONFIG_FILE: config })).toBe("eu-west-1");
+  });
+
   test("takes HOME over USERPROFILE", async () => {
     const home = await homeWithConfig("[default]\nregion = eu-west-2\n");
     const profile = await homeWithConfig("[default]\nregion = us-east-2\n");
