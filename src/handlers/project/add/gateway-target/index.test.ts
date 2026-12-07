@@ -268,6 +268,28 @@ describe("project add gateway-target", () => {
     expect((await projectSpec(projectRoot)).agentCoreGateways[0].targets[0]).toEqual(target);
   });
 
+  test("persists a schemaSource on an httpRuntime Target", async () => {
+    const projectRoot = await inProject();
+    await addGateway();
+    const target = {
+      name: "runtime",
+      targetType: "httpRuntime",
+      httpRuntime: { runtime: "agent" },
+      schemaSource: { inline: { path: "schemas/openapi.json" } },
+    };
+
+    await run([
+      "add",
+      "gateway-target",
+      "--gateway",
+      "tools",
+      "--target-configuration",
+      JSON.stringify(target),
+    ]);
+
+    expect((await projectSpec(projectRoot)).agentCoreGateways[0].targets).toEqual([target]);
+  });
+
   test("accepts configured IAM auth through --target-configuration", async () => {
     const projectRoot = await inProject();
     await addGateway();

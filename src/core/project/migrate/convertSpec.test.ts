@@ -71,9 +71,6 @@ const EXPECTED_PROBLEMS: Record<string, string[]> = {
   "gateway-target-connector-outboundAuth-NONE.json": [
     "agentCoreGateways[gw1].targets[websearch].outboundAuth",
   ],
-  "gateway-target-httpRuntime-with-schemaSource.json": [
-    "agentCoreGateways[gw2].targets[httprt].schemaSource",
-  ],
   "gateway-target-lambda-with-endpoint.json": ["agentCoreGateways[gw1].targets[lambdaTs].endpoint"],
   "gateway-target-mcpServer-empty-configurations.json": [
     "agentCoreGateways[gw1].targets[mcpExt].configurations",
