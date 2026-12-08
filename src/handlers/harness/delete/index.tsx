@@ -4,11 +4,14 @@ import type { Core } from "../../types.tsx";
 import { coreOptsFromCtx } from "../../utils.tsx";
 import { JsonRendererKey } from "../../../tui";
 
+import { harnessClientTokenFlag } from "../mutationOptions";
+
 export const createDeleteHarnessHandler = (core: Core) =>
   createHandler({
     name: "delete",
     description: "delete a harness",
     flags: [
+      harnessClientTokenFlag(),
       flag("id", "the ID of the harness to delete", z.string().min(1).max(51)),
       flag(
         "delete-managed-memory",
@@ -20,6 +23,7 @@ export const createDeleteHarnessHandler = (core: Core) =>
       const response = await core.harness.deleteHarness(
         {
           harnessId: flags["id"],
+          clientToken: flags["client-token"],
           deleteManagedMemory:
             flags["delete-managed-memory"] === undefined
               ? undefined

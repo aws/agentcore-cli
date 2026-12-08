@@ -3,7 +3,11 @@ import { join } from "node:path";
 import { parse } from "yaml";
 import { z } from "zod";
 import { CONTAINER_URI_PATTERN } from "../../../../projectSchemas/constants";
-import { HarnessYamlSchema } from "../../../../projectSchemas/harness";
+import {
+  HarnessYamlSchema,
+  type HarnessSpec,
+  type HarnessRegistryEntry,
+} from "../../../../projectSchemas/harness";
 import type {
   LocalWorkloadSources,
   Project,
@@ -24,6 +28,7 @@ import { InputValidationError, ProjectStateError } from "../../../../errors";
 export function resolveWorkloads(project: Project): {
   builds: WorkloadBuilds;
   local: LocalWorkloadSources;
+  harnessSpecs: HarnessSpec[];
 } {
   const builds: WorkloadBuilds = {};
   const local: LocalWorkloadSources = new Map();
@@ -36,17 +41,8 @@ export function resolveWorkloads(project: Project): {
       ...(runtime.executionRoleArn && { executionRoleArn: runtime.executionRoleArn }),
     });
   }
-  for (const entry of project.spec.harnesses) {
-    const path = join(project.rootPath, entry.path, "harness.yaml");
-    if (!existsSync(path)) continue;
-    const parsed = HarnessYamlSchema.safeParse(parse(readFileSync(path, "utf8")));
-    if (!parsed.success) {
-      throw new InputValidationError(
-        `Invalid harness.yaml at '${path}': ${z.prettifyError(parsed.error)}`,
-        { cause: parsed.error },
-      );
-    }
-    const harness = parsed.data;
+  const harnesses = readHarnessSpecs(project);
+  for (const { entry, spec: harness } of harnesses) {
     // Keyed by the agentcore.json entry name, as the CDK package keys its metadata.
     const key = `harness/${entry.name}` as const;
     builds[key] =
@@ -59,7 +55,28 @@ export function resolveWorkloads(project: Project): {
       ...(harness.executionRoleArn && { executionRoleArn: harness.executionRoleArn }),
     });
   }
-  return { builds, local };
+  // Output exports, like build metadata, are keyed by the registry entry name.
+  return {
+    builds,
+    local,
+    harnessSpecs: harnesses.map(({ entry, spec }) => ({ ...spec, name: entry.name })),
+  };
+}
+
+/** Reads harness files using the same validation for build modes and post-synth checks. */
+function readHarnessSpecs(project: Project): { entry: HarnessRegistryEntry; spec: HarnessSpec }[] {
+  return project.spec.harnesses.flatMap((entry) => {
+    const path = join(project.rootPath, entry.path, "harness.yaml");
+    if (!existsSync(path)) return [];
+    const parsed = HarnessYamlSchema.safeParse(parse(readFileSync(path, "utf8")));
+    if (!parsed.success) {
+      throw new InputValidationError(
+        `Invalid harness.yaml at '${path}': ${z.prettifyError(parsed.error)}`,
+        { cause: parsed.error },
+      );
+    }
+    return [{ entry, spec: parsed.data }];
+  });
 }
 
 /**

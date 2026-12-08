@@ -67,7 +67,7 @@
   },
   "dependencies": {
     "@aws-cdk/cloudformation-diff": "2.187.4",
-    "@aws-cdk/toolkit-lib": "1.38.2",
+    "@aws-cdk/toolkit-lib": "1.43.0",
     "@aws-sdk/client-application-signals": "^3.1092.0",
     "@aws-sdk/client-bedrock-agent": "^3.1092.0",
     "@aws-sdk/client-bedrock-agentcore": "^3.1181.0",
@@ -118,7 +118,8 @@
       "minimatch": "^11.0.1"
     },
     "@aws-cdk/toolkit-lib": {
-      "yaml": "^1"
+      "yaml": "^1",
+      "@aws-cdk/cdk-assets-lib": "1.5.1"
     },
     "@ag-ui/core": {
       "zod": "^4.6.6"

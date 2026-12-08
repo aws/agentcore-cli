@@ -38,6 +38,7 @@ export interface ClientConfig {
   region: string;
   endpoint?: string;
   credentials?: AwsCredentials;
+  requestHandler?: { socketTimeout: number };
 }
 
 export type CredentialedClientConfig = {

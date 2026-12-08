@@ -1,4 +1,7 @@
 import { test, expect, describe, spyOn } from "bun:test";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type {
   InvokeHarnessRequest,
   InvokeHarnessStreamOutput,
@@ -15,7 +18,8 @@ import {
   tick,
   waitFor,
 } from "../../../testing";
-import { InputValidationError } from "../../../errors";
+import { InputValidationError, SilentCLIError } from "../../../errors";
+import { RuntimeClientError } from "@aws-sdk/client-bedrock-agentcore";
 import * as tui from "../../../tui";
 import { HarnessInvokeLaunchContextKey } from "./launchContext";
 
@@ -62,6 +66,45 @@ async function run(args: string[], configure?: (core: TestCoreClient) => void, i
 }
 
 describe("harness invoke", () => {
+  test.each(["direct", "delegated"])(
+    "%s preserves terminal hooks when the SDK iterator throws and exits unsuccessfully",
+    async (entry) => {
+      const io = testIO();
+      const hookEvent = {
+        hookEventId: "late-hook",
+        name: "audit",
+        type: "after_invocation" as const,
+      };
+      async function* events(): AsyncIterable<InvokeHarnessStreamOutput> {
+        yield { messageStop: { stopReason: "tool_result" } };
+        yield { hookEvent };
+        throw new RuntimeClientError({
+          $metadata: {},
+          message: "content_type=<json_> | unsupported type",
+        });
+      }
+      const command =
+        entry === "direct"
+          ? ["harness", "invoke", "--id", "MyHarness-abc123"]
+          : ["invoke", "--harness", "MyHarness-abc123"];
+      await expect(
+        run(
+          [...command, "--prompt", "hi", "--json"],
+          (core) => core.harness.queueInvokeStream(events()),
+          io,
+        ),
+      ).rejects.toBeInstanceOf(SilentCLIError);
+      expect(JSON.parse(io.stdout())).toMatchObject({
+        stopReason: "tool_result",
+        hookEvents: [hookEvent],
+        error: { name: "RuntimeClientError", message: "content_type=<json_> | unsupported type" },
+        transcript: expect.arrayContaining([
+          { kind: "error", message: "content_type=<json_> | unsupported type" },
+        ]),
+      });
+      expect(io.stderr()).toBe("");
+    },
+  );
   test.each([false, true])(
     "waits for the transcript and respects JSON mode (json=%s)",
     async (json) => {
@@ -186,7 +229,7 @@ describe("harness invoke", () => {
     ).rejects.toThrow("IAM Harness does not accept --bearer-token");
   });
 
-  test("--bearer-token requires a one-shot prompt", async () => {
+  test("--bearer-token requires one-shot input", async () => {
     await expect(
       run(["harness", "invoke", "--id", "MyHarness-abc123", "--bearer-token", "secret-token"]),
     ).rejects.toThrow("--prompt");
@@ -280,6 +323,345 @@ describe("harness invoke", () => {
       { kind: "user", text: "hi" },
       { kind: "error", message: "session id malformed" },
     ]);
+  });
+
+  test("collects all hook events through closure and uses the final stop reason", async () => {
+    const io = testIO();
+    const stream = new StreamController<InvokeHarnessStreamOutput>();
+    const pending = run(
+      ["harness", "invoke", "--id", "MyHarness-abc123", "--prompt", "hi", "--json"],
+      (core) => core.harness.queueInvokeStream(stream),
+      io,
+    );
+    const hooks = [
+      {
+        hookEventId: "one",
+        name: "policy",
+        type: "before_invocation" as const,
+        decision: "allow" as const,
+      },
+      {
+        hookEventId: "two",
+        name: "policy",
+        type: "before_tool_call" as const,
+        decision: "deny" as const,
+        reason: "blocked",
+      },
+      {
+        hookEventId: "three",
+        name: "policy",
+        type: "before_tool_call" as const,
+        decision: "deny" as const,
+      },
+      { hookEventId: "four", name: "audit", type: "after_tool_call" as const },
+      { hookEventId: "five", name: "audit", type: "after_invocation" as const },
+    ];
+    try {
+      stream.emit({ hookEvent: hooks[0]! });
+      stream.emit({ messageStop: { stopReason: "tool_use" } });
+      stream.emit({ hookEvent: hooks[1]! });
+      stream.emit({ hookEvent: hooks[2]! });
+      stream.emit({ hookEvent: hooks[3]! });
+      stream.emit({ messageStop: { stopReason: "hook_stopped" } });
+      await tick(100);
+      expect(io.stdout()).toBe("");
+      stream.emit({ hookEvent: hooks[4]! });
+    } finally {
+      stream.end();
+      await pending;
+    }
+    const out = JSON.parse(io.stdout());
+    expect(out.stopReason).toBe("hook_stopped");
+    expect(out.hookEvents).toEqual(hooks);
+    expect(out.transcript).toEqual([
+      { kind: "user", text: "hi" },
+      { kind: "notice", text: "agent stopped: hook_stopped" },
+    ]);
+  });
+
+  test("keeps post-invocation notifications on error streams without messageStop", async () => {
+    const hook = { hookEventId: "failure", name: "audit", type: "after_invocation" as const };
+    const { stdout } = await run(
+      ["harness", "invoke", "--id", "MyHarness-abc123", "--prompt", "hi"],
+      (core) =>
+        core.harness.setInvokeEvents(
+          {
+            runtimeClientError: { message: "runtime failed" },
+          } as unknown as InvokeHarnessStreamOutput,
+          { hookEvent: hook },
+        ),
+    );
+    expect(JSON.parse(stdout)).toEqual({
+      sessionId: expect.any(String),
+      transcript: [
+        { kind: "user", text: "hi" },
+        { kind: "error", message: "runtime failed" },
+      ],
+      hookEvents: [hook],
+    });
+  });
+
+  test("omits hookEvents entirely when no hook ran", async () => {
+    const { stdout } = await run([
+      "harness",
+      "invoke",
+      "--id",
+      "MyHarness-abc123",
+      "--prompt",
+      "hi",
+    ]);
+    expect(JSON.parse(stdout)).not.toHaveProperty("hookEvents");
+  });
+
+  test("continues an inline-function result from a file without a fabricated prompt", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "harness-messages-"));
+    const messages: InvokeHarnessRequest["messages"] = [
+      {
+        role: "user",
+        content: [
+          {
+            toolResult: {
+              toolUseId: "pending-tool",
+              content: [{ text: "weather" }, { json: { degrees: 72, cloudy: false, extra: null } }],
+              status: "success",
+            },
+          },
+        ],
+      },
+    ];
+    try {
+      const file = join(dir, "messages.json");
+      await writeFile(file, JSON.stringify(messages));
+      const { core, stdout } = await run([
+        "harness",
+        "invoke",
+        "--id",
+        "MyHarness-abc123",
+        "--messages",
+        `file://${file}`,
+        "--session-id",
+        "continuation-session-that-is-long-enough",
+      ]);
+      const request = core.harness.calls.find((call) => call.method === "invokeHarness")!
+        .args[0] as InvokeHarnessRequest;
+      expect(request.messages).toEqual(messages);
+      expect(request.runtimeSessionId).toBe("continuation-session-that-is-long-enough");
+      expect(JSON.parse(stdout).transcript).toEqual([
+        { kind: "text", text: "Hello there", streaming: false },
+      ]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("does not reinterpret JSON-looking system prompt text and preserves explicit empties", async () => {
+    const { core } = await run([
+      "harness",
+      "invoke",
+      "--id",
+      "MyHarness-abc123",
+      "--prompt",
+      "",
+      "--system-prompt",
+      '[{"text":"literal"}]',
+      "--tools",
+      "[]",
+      "--skills",
+      "[]",
+      "--allowed-tools-json",
+      "[]",
+    ]);
+    const request = core.harness.calls.find((call) => call.method === "invokeHarness")!
+      .args[0] as InvokeHarnessRequest;
+    expect(request.systemPrompt).toEqual([{ text: '[{"text":"literal"}]' }]);
+    expect(request.messages).toEqual([{ role: "user", content: [{ text: "" }] }]);
+    expect(request.tools).toEqual([]);
+    expect(request.skills).toEqual([]);
+    expect(request.allowedTools).toEqual([]);
+  });
+
+  test("supports ordered system blocks and repeatable allowlist patterns", async () => {
+    const { core } = await run([
+      "harness",
+      "invoke",
+      "--id",
+      "MyHarness-abc123",
+      "--prompt",
+      "hi",
+      "--system-prompt-blocks",
+      '[{"text":"first"},{"text":"second"}]',
+      "--allowed-tools",
+      "@server/tool",
+      "--allowed-tools",
+      "read",
+    ]);
+    const request = core.harness.calls.find((call) => call.method === "invokeHarness")!
+      .args[0] as InvokeHarnessRequest;
+    expect(request.systemPrompt).toEqual([{ text: "first" }, { text: "second" }]);
+    expect(request.allowedTools).toEqual(["@server/tool", "read"]);
+  });
+
+  test.each([
+    ["--prompt", "hi", "--messages", "[]"],
+    ["--model", "{}", "--native-model", "{}"],
+    ["--system-prompt", "hi", "--system-prompt-blocks", "[]"],
+    ["--allowed-tools", "*", "--allowed-tools-json", "[]"],
+  ])("rejects conflicting inputs %j", async (first, firstValue, second, secondValue) => {
+    await expect(
+      run([
+        "harness",
+        "invoke",
+        "--id",
+        "MyHarness-abc123",
+        first,
+        firstValue,
+        second,
+        secondValue,
+      ]),
+    ).rejects.toThrow("mutually exclusive");
+  });
+
+  test.each([
+    ["--messages", "not-json", "valid JSON"],
+    ["--messages", "{}", "Invalid --messages"],
+    ["--messages", '[{"role":"user","content":[{"text":"x","toolUse":{}}]}]', "Invalid --messages"],
+    [
+      "--messages",
+      '[{"role":"user","content":[{"toolResult":{"toolUseId":"x","content":[],"status":"other"}}]}]',
+      "Invalid --messages",
+    ],
+    [
+      "--messages",
+      '[{"role":"assistant","content":[{"reasoningContent":{"redactedContent":"not base64"}}]}]',
+      "Invalid --messages",
+    ],
+    ["--messages", "file:///missing/harness-parity-messages.json", "could not read '--messages'"],
+    ["--messages", "-", "cannot be read from stdin"],
+    ["--tools", "{}", "Invalid --tools"],
+  ])("rejects invalid structured input %s %s", async (flag, value, error) => {
+    await expect(
+      run([
+        "harness",
+        "invoke",
+        "--id",
+        "MyHarness-abc123",
+        ...(flag === "--messages" ? [] : ["--prompt", "hi"]),
+        flag,
+        value,
+      ]),
+    ).rejects.toThrow(error);
+  });
+
+  test("rejects JSON stdin before it can consume bearer-token stdin", async () => {
+    await expect(
+      run(
+        ["harness", "invoke", "--id", "MyHarness-abc123", "--messages", "-", "--bearer-token", "-"],
+        undefined,
+        testIO({ stdin: "secret-token\n" }),
+      ),
+    ).rejects.toThrow("'--messages' cannot be read from stdin");
+  });
+
+  test.each([
+    ["--model", "{}"],
+    ["--native-model", "{}"],
+    ["--system-prompt", "text"],
+    ["--system-prompt-blocks", "[]"],
+    ["--tools", "[]"],
+    ["--skills", "[]"],
+    ["--allowed-tools", "*"],
+    ["--allowed-tools-json", "[]"],
+    ["--max-iterations", "1"],
+    ["--max-tokens", "1"],
+    ["--timeout-seconds", "1"],
+    ["--actor-id", "actor"],
+    ["--trace-id", "trace"],
+    ["--trace-parent", "parent"],
+    ["--trace-state", "state"],
+    ["--baggage", "k=v"],
+  ])("requires one-shot input for %s instead of dropping the flag in chat", async (name, value) => {
+    await expect(
+      run(["harness", "invoke", "--id", "MyHarness-abc123", name, value]),
+    ).rejects.toThrow(`${name} requires --prompt or --messages`);
+  });
+
+  test("native LiteLLM is explicit while --model retains gateway validation and normalization", async () => {
+    const native = {
+      liteLlmModelConfig: {
+        modelId: "bedrock/example",
+        additionalParams: { custom_llm_provider: "bedrock" },
+      },
+    };
+    await expect(
+      run([
+        "harness",
+        "invoke",
+        "--id",
+        "MyHarness-abc123",
+        "--prompt",
+        "hi",
+        "--model",
+        JSON.stringify(native),
+      ]),
+    ).rejects.toThrow("gateway");
+    const { core } = await run([
+      "harness",
+      "invoke",
+      "--id",
+      "MyHarness-abc123",
+      "--prompt",
+      "hi",
+      "--native-model",
+      JSON.stringify(native),
+    ]);
+    expect(
+      (
+        core.harness.calls.find((call) => call.method === "invokeHarness")!
+          .args[0] as InvokeHarnessRequest
+      ).model,
+    ).toEqual(native);
+    const gateway = {
+      liteLlmModelConfig: {
+        modelId: "alias",
+        apiBase: "https://gateway.example.test",
+        apiKeyArn: "arn:key",
+      },
+    };
+    const result = await run([
+      "harness",
+      "invoke",
+      "--id",
+      "MyHarness-abc123",
+      "--prompt",
+      "hi",
+      "--model",
+      JSON.stringify(gateway),
+    ]);
+    expect(
+      (
+        result.core.harness.calls.find((call) => call.method === "invokeHarness")!
+          .args[0] as InvokeHarnessRequest
+      ).model,
+    ).toEqual({
+      liteLlmModelConfig: { ...gateway.liteLlmModelConfig, modelId: "litellm_proxy/alias" },
+    });
+    await expect(
+      run([
+        "harness",
+        "invoke",
+        "--id",
+        "MyHarness-abc123",
+        "--prompt",
+        "hi",
+        "--model",
+        JSON.stringify({
+          liteLlmModelConfig: {
+            ...gateway.liteLlmModelConfig,
+            additionalParams: { api_base: "https://bypass.test" },
+          },
+        }),
+      ]),
+    ).rejects.toThrow("cannot override routing");
   });
 
   test("errors when --id is omitted", async () => {

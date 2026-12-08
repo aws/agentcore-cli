@@ -433,11 +433,32 @@ test("invokeHarness sends an InvokeHarnessCommand on the data client with the ab
   );
 
   expect(result).toBe(response);
-  expect(configs).toEqual([{ region: "us-east-1", endpoint: "https://custom" }]);
+  expect(configs).toEqual([
+    {
+      region: "us-east-1",
+      endpoint: "https://custom",
+      requestHandler: { socketTimeout: 1_000_000 },
+    },
+  ]);
   expect(sent).toHaveLength(1);
   expect(sent[0]!.command).toBeInstanceOf(InvokeHarnessCommand);
   expect((sent[0]!.command as InvokeHarnessCommand).input).toEqual(request);
   expect(sent[0]!.options).toEqual({ abortSignal: controller.signal });
+});
+
+test("Harness invocation timeout configuration does not reuse or mutate a normal data client", async () => {
+  const core = coreWithDataSend(async () => ({ stream: undefined }));
+  const normal = core.data({ region: "us-east-1" });
+  await core.harness.invokeHarness(
+    { harnessArn: "arn", runtimeSessionId: "s".repeat(40), messages: [] },
+    { region: "us-east-1" },
+  );
+  const harness = core.data({ region: "us-east-1", requestHandler: { socketTimeout: 1_000_000 } });
+  expect(harness).not.toBe(normal);
+  expect(core.data({ requestHandler: { socketTimeout: 1_000_000 }, region: "us-east-1" })).toBe(
+    harness,
+  );
+  expect(core.data({ region: "us-east-1" })).toBe(normal);
 });
 
 test("invokeHarness stream iteration rejects promptly when aborted mid-stream", async () => {

@@ -233,6 +233,6 @@ class ClientCache<T> {
 // configKey names the fields that change how a client is constructed. It is built
 // field by field rather than by serializing the config, so two callers that list the
 // same fields in a different order still map to the same client.
-function configKey({ region, endpoint }: ClientConfig): string {
-  return JSON.stringify([region, endpoint ?? null]);
+function configKey({ region, endpoint, requestHandler }: ClientConfig): string {
+  return JSON.stringify([region, endpoint ?? null, requestHandler?.socketTimeout ?? null]);
 }

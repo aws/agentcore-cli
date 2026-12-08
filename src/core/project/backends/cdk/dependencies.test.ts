@@ -9,8 +9,8 @@ import { ProjectStateError } from "../../../../errors/errors";
 import { newerPinMessage, planDependencySync, syncCdkDependencies } from "./dependencies";
 
 const VENDED = {
-  devDependencies: { "aws-cdk": "~2.1126.0", typescript: "~5.9.3" },
-  dependencies: { "@aws/agentcore-cdk": "1.1.0", "aws-cdk-lib": "~2.269.0" },
+  devDependencies: { "aws-cdk": "~2.1149.0", typescript: "~5.9.3" },
+  dependencies: { "@aws/agentcore-cdk": "1.1.0", "aws-cdk-lib": "~2.278.0" },
 };
 
 const tempDirectories: string[] = [];
@@ -77,7 +77,8 @@ describe("planDependencySync", () => {
 
     expect(plan.changes).toEqual([
       { name: "@aws/agentcore-cdk", section: "dependencies", from: "1.0.3", to: "1.1.0" },
-      { name: "aws-cdk-lib", section: "dependencies", from: "~2.260.0", to: "~2.269.0" },
+      { name: "aws-cdk-lib", section: "dependencies", from: "~2.260.0", to: "~2.278.0" },
+      { name: "aws-cdk", section: "devDependencies", from: "~2.1126.0", to: "~2.1149.0" },
       { name: "typescript", section: "devDependencies", from: "~5.9.2", to: "~5.9.3" },
     ]);
     expect(plan.newer).toEqual([]);
@@ -90,15 +91,15 @@ describe("planDependencySync", () => {
     });
 
     expect(plan.changes).toEqual([
-      { name: "aws-cdk", section: "devDependencies", from: "^2.1000.0", to: "~2.1126.0" },
+      { name: "aws-cdk", section: "devDependencies", from: "^2.1000.0", to: "~2.1149.0" },
       { name: "typescript", section: "devDependencies", to: "~5.9.3" },
     ]);
   });
 
   test("reports pins a newer CLI wrote instead of downgrading them", () => {
     const plan = planDependencySync(VENDED, {
-      devDependencies: { "aws-cdk": "~2.1126.9", typescript: "~5.9.3" },
-      dependencies: { "@aws/agentcore-cdk": "1.2.0", "aws-cdk-lib": "~2.270.0" },
+      devDependencies: { "aws-cdk": "~2.1149.9", typescript: "~5.9.3" },
+      dependencies: { "@aws/agentcore-cdk": "1.2.0", "aws-cdk-lib": "~2.279.0" },
     });
 
     // A higher patch on a tilde range is inside the vended range, so it is left alone.
@@ -142,12 +143,12 @@ describe("newerPinMessage", () => {
     expect(
       newerPinMessage([
         { name: "typescript", declared: "~6.0.0", expected: "~5.9.3" },
-        { name: "aws-cdk-lib", declared: "~2.270.0", expected: "~2.269.0" },
+        { name: "aws-cdk-lib", declared: "~2.279.0", expected: "~2.278.0" },
       ]),
     ).toBe(
       "agentcore/cdk/package.json pins typescript ~6.0.0, newer than the version this CLI " +
-        "vends (~5.9.3). agentcore/cdk/package.json pins aws-cdk-lib ~2.270.0, newer than the " +
-        "version this CLI vends (~2.269.0). Run 'agentcore update', or run 'agentcore config " +
+        "vends (~5.9.3). agentcore/cdk/package.json pins aws-cdk-lib ~2.279.0, newer than the " +
+        "version this CLI vends (~2.278.0). Run 'agentcore update', or run 'agentcore config " +
         "disableDependencyManagement true' to manage the CDK dependencies yourself.",
     );
   });
@@ -236,12 +237,12 @@ describe("syncCdkDependencies", () => {
   test("fails on a newer toolchain pin", async () => {
     const directory = await cdkDirectoryWith({
       ...VENDED,
-      dependencies: { ...VENDED.dependencies, "aws-cdk-lib": "~2.270.0" },
+      dependencies: { ...VENDED.dependencies, "aws-cdk-lib": "~2.279.0" },
     });
 
     await expect(run(directory)).rejects.toThrow(
-      "agentcore/cdk/package.json pins aws-cdk-lib ~2.270.0, newer than the version this CLI " +
-        "vends (~2.269.0).",
+      "agentcore/cdk/package.json pins aws-cdk-lib ~2.279.0, newer than the version this CLI " +
+        "vends (~2.278.0).",
     );
   });
 

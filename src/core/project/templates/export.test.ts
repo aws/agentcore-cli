@@ -9,6 +9,8 @@ import {
 } from "../../../projectSchemas/credential";
 import {
   ALLOWED_TOOLS_NOTE_CATEGORY,
+  HARNESS_HOOKS_NOTE_CATEGORY,
+  MCP_AUTH_NOTE_CATEGORY,
   AWS_SKILLS_NOTE_CATEGORY,
   BROWSER_TOOL_NOTE_CATEGORY,
   CODE_INTERPRETER_TOOL_NOTE_CATEGORY,
@@ -22,6 +24,7 @@ import {
   MEMORY_ARN_NOTE_CATEGORY,
   MEMORY_MANAGED_NOTE_CATEGORY,
   MEMORY_MESSAGES_COUNT_NOTE_CATEGORY,
+  MEMORY_RETRIEVAL_MAP_NOTE_CATEGORY,
   MEMORY_NAME_NOT_FOUND_NOTE_CATEGORY,
   MODEL_API_KEY_NOTE_CATEGORY,
   buildExportNotesMarkdown,
@@ -61,6 +64,75 @@ function plan(overrides: Partial<HarnessExportInput> & { spec?: HarnessSpec } = 
 function categories(result: ReturnType<typeof mapHarnessToExportPlan>): string[] {
   return result.notes.map((note) => note.category);
 }
+
+describe("export parity limitations", () => {
+  test("warns about each configured lifecycle hook but not an empty hook list", () => {
+    const hook = {
+      beforeInvocation: {
+        name: "governance",
+        target: { lambda: { arn: "arn:aws:lambda:us-west-2:123456789012:function:guard:live" } },
+      },
+    };
+    const result = plan({ spec: harness({ hooks: [hook] }) });
+    expect(categories(result)).toContain(HARNESS_HOOKS_NOTE_CATEGORY);
+    expect(
+      result.notes.find((note) => note.category === HARNESS_HOOKS_NOTE_CATEGORY)?.message,
+    ).toContain("governance");
+    for (const hooks of [undefined, []])
+      expect(categories(plan({ spec: harness({ hooks }) }))).not.toContain(
+        HARNESS_HOOKS_NOTE_CATEGORY,
+      );
+  });
+  test("never turns a signed remote MCP tool into an unsigned exported tool", () => {
+    const result = plan({
+      spec: harness({
+        tools: [
+          {
+            name: "signed",
+            type: "remote_mcp",
+            config: {
+              remoteMcp: {
+                url: "https://mcp.example",
+                outboundAuth: { awsIam: { service: "execute-api" } },
+              },
+            },
+          },
+        ],
+      }),
+    });
+    expect(categories(result)).toContain(MCP_AUTH_NOTE_CATEGORY);
+    expect(result.context.remoteMcpTools).toBeUndefined();
+    expect(
+      result.notes.find((note) => note.category === MCP_AUTH_NOTE_CATEGORY)?.message,
+    ).toContain('"signed"');
+  });
+  test("reports unrepresentable endpoint and discovery configuration", () => {
+    const result = plan({
+      spec: harness({
+        model: {
+          provider: "open_ai",
+          modelId: "model",
+          apiKeyArn:
+            "arn:aws:bedrock-agentcore:us-west-2:123456789012:token-vault/default/apikeycredentialprovider/key",
+          apiBase: "https://model.example",
+        },
+        authorizerType: "CUSTOM_JWT",
+        authorizerConfiguration: {
+          customJwtAuthorizer: {
+            discoveryUrl: "https://idp.example/.well-known/openid-configuration",
+            allowedScopes: ["read"],
+            advertisedScopeMapping: { read: "api/read" },
+          },
+        },
+      }),
+    });
+    expect(categories(result)).toContain("OpenAI custom endpoint not exported");
+    expect(categories(result)).toContain("Advertised scope mapping not exported");
+    expect(result.runtime.authorizerConfiguration?.customJwtAuthorizer).not.toHaveProperty(
+      "advertisedScopeMapping",
+    );
+  });
+});
 
 describe("mapHarnessToExportPlan model mapping", () => {
   test("maps a bedrock model with sampling params and limits into the render context", () => {
@@ -640,6 +712,26 @@ describe("mapHarnessToExportPlan gateway tools", () => {
       [],
       /USER_FEDERATION/,
     ],
+    [
+      "the AUTHORIZATION_CODE grant type",
+      gatewayTool("tools", { oauth: { ...oauth, grantType: "AUTHORIZATION_CODE" } }),
+      [],
+      /AUTHORIZATION_CODE/,
+    ],
+    [
+      "the TOKEN_EXCHANGE grant type",
+      gatewayTool("tools", { oauth: { ...oauth, grantType: "TOKEN_EXCHANGE" } }),
+      [],
+      /TOKEN_EXCHANGE/,
+    ],
+    [
+      "defaultReturnUrl",
+      gatewayTool("tools", {
+        oauth: { ...oauth, defaultReturnUrl: "https://app.example/callback" },
+      }),
+      [],
+      /defaultReturnUrl/,
+    ],
     ["a name that cannot be a connection id", gatewayTool("3p-tools"), [], /Connection id must/],
     [
       "a gatewayArn that is not a gateway ARN",
@@ -953,6 +1045,36 @@ describe("mapHarnessToExportPlan memory", () => {
     expect(result.context.memoryRetrievalTopK).toBe("7");
     expect(result.context.memoryRetrievalRelevanceScore).toBe("0");
     expect(categories(result)).toEqual([MEMORY_MESSAGES_COUNT_NOTE_CATEGORY]);
+  });
+
+  test.each([
+    { name: "chat_history" },
+    { arn: "arn:aws:bedrock-agentcore:us-west-2:123456789012:memory/Test-1234567890" },
+  ])("identifies memory and exact retrieval settings that export cannot preserve: %j", (ref) => {
+    for (const retrievalConfig of [
+      { "/users/{actorId}/facts": { topK: 5, strategyId: "strategy123" } },
+      {},
+    ]) {
+      const result = plan({
+        spec: harness({ memory: { mode: "existing", ...ref, retrievalConfig } }),
+        projectSpec: projectSpec({
+          memories: [
+            {
+              name: "chat_history",
+              eventExpiryDuration: 30,
+              strategies: [{ type: "SEMANTIC", namespaces: ["/users/{actorId}/facts"] }],
+            },
+          ],
+        }),
+      });
+      const note = result.notes.find(
+        (note) => note.category === MEMORY_RETRIEVAL_MAP_NOTE_CATEGORY,
+      );
+      expect(note?.message).toContain(ref.arn ?? ref.name!);
+      expect(note?.message).toContain(JSON.stringify(retrievalConfig));
+      expect(result.context.memoryRetrievalTopK).toBeUndefined();
+      expect(result.context.memoryRetrievalRelevanceScore).toBeUndefined();
+    }
   });
 
   test("notes a by-name memory that is not in the project", () => {

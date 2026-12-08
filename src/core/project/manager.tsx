@@ -2141,7 +2141,11 @@ export class FsProjectManager implements ProjectManager {
     project = boxed.project;
     // Resolved once, after auto-detection, so the caller (telemetry) and the
     // backend see the build modes this deploy actually uses.
-    const { builds: workloadBuilds, local: localWorkloads } = resolveWorkloads(project);
+    const {
+      builds: workloadBuilds,
+      local: localWorkloads,
+      harnessSpecs,
+    } = resolveWorkloads(project);
     input.onWorkloadBuilds?.(workloadBuilds);
 
     // China (aws-cn) targets cannot run runtimes whose scaffolded code is
@@ -2255,6 +2259,7 @@ export class FsProjectManager implements ProjectManager {
       boxNetworks: boxed.networks,
       workloadBuilds,
       localWorkloads,
+      harnessSpecs,
       disableDependencyManagement: input.disableDependencyManagement,
     });
   }

@@ -14,6 +14,7 @@ import type {
   HarnessTool,
   HarnessTruncationConfig,
 } from "../../../projectSchemas/harness";
+import { isHarnessMemoryRetrievalMap } from "../../../projectSchemas/harness";
 import type { ProjectSpecSchema } from "../../../projectSchemas/project";
 import {
   ConnectionSchema,
@@ -91,6 +92,8 @@ export const MEMORY_MANAGED_NOTE_CATEGORY = "Managed harness memory not exported
 export const MEMORY_NAME_NOT_FOUND_NOTE_CATEGORY = "Memory reference could not be resolved";
 export const MEMORY_MESSAGES_COUNT_NOTE_CATEGORY =
   "Memory messagesCount is not directly portable to Strands";
+export const MEMORY_RETRIEVAL_MAP_NOTE_CATEGORY =
+  "Per-namespace memory retrievalConfig not exported — wire up manually";
 export const PATH_SKILLS_NOTE_CATEGORY = "path skills require container filesystem";
 export const GIT_SKILLS_CONTAINER_NOTE_CATEGORY = "git skills require git in container image";
 export const GIT_SKILLS_AUTH_NOTE_CATEGORY = "git skill credential provider referenced";
@@ -103,6 +106,8 @@ export const MCP_TOOL_NAME_NOTE_CATEGORY = "MCP tool names can collide with othe
 export const LITELLM_NO_API_KEY_NOTE_CATEGORY = "LiteLLM model may require an API key";
 export const MODEL_API_KEY_NOTE_CATEGORY = "Model API key credential referenced";
 export const CONTAINER_IMAGE_NOTE_CATEGORY = "Container image not carried over";
+export const HARNESS_HOOKS_NOTE_CATEGORY = "Lifecycle hooks not exported — wire up manually";
+export const MCP_AUTH_NOTE_CATEGORY = "Remote MCP SigV4 authentication not exported";
 
 /** Truncation used when a harness sets none: summarize, keeping recent turns. */
 const DEFAULT_TRUNCATION_CONFIG = { summary_ratio: 0.3, preserve_recent_messages: 10 };
@@ -118,6 +123,28 @@ export function mapHarnessToExportPlan(input: HarnessExportInput): HarnessExport
   const envEntries: EnvLocalEntry[] = [];
   const policyFiles: Record<string, unknown> = {};
   const additionalPolicies: string[] = [];
+  if ((spec.hooks?.length ?? 0) > 0) {
+    notes.push({
+      category: HARNESS_HOOKS_NOTE_CATEGORY,
+      message: `Harness "${spec.name}" lifecycle hooks (${spec.hooks!.map((hook) => Object.values(hook)[0]!.name).join(", ")}) are not carried into the exported Strands agent. Reimplement their enforcement and notifications, with target permissions, before treating the exported agent as behaviorally equivalent.`,
+    });
+  }
+  if (spec.model.provider === "open_ai" && spec.model.apiBase !== undefined) {
+    notes.push({
+      category: "OpenAI custom endpoint not exported",
+      message: `Harness "${spec.name}" uses OpenAI apiBase "${spec.model.apiBase}". Configure that endpoint in the generated model client before invoking the exported agent.`,
+    });
+  }
+  let authorizerConfiguration = spec.authorizerConfiguration;
+  if (authorizerConfiguration?.customJwtAuthorizer?.advertisedScopeMapping !== undefined) {
+    const { advertisedScopeMapping: _mapping, ...customJwtAuthorizer } =
+      authorizerConfiguration.customJwtAuthorizer;
+    authorizerConfiguration = { customJwtAuthorizer };
+    notes.push({
+      category: "Advertised scope mapping not exported",
+      message: `Harness "${spec.name}" JWT advertisedScopeMapping is not supported by the runtime project schema. Configure equivalent OAuth discovery before treating the exported endpoint as equivalent.`,
+    });
+  }
 
   // Export always emits a CodeZip runtime. The generated agent is a self-contained Strands
   // application whose dependencies come from its own pyproject.toml, so it needs no image build
@@ -281,7 +308,7 @@ export function mapHarnessToExportPlan(input: HarnessExportInput): HarnessExport
     ...(networkConfig && { networkConfig }),
     ...(spec.authorizerType && { authorizerType: spec.authorizerType }),
     ...(spec.authorizerConfiguration && {
-      authorizerConfiguration: spec.authorizerConfiguration,
+      authorizerConfiguration,
     }),
     ...(spec.lifecycleConfig && { lifecycleConfiguration: spec.lifecycleConfig }),
     ...(filesystemConfigurations.length > 0 && { filesystemConfigurations }),
@@ -619,7 +646,20 @@ function resolveMemory(
   }
 
   // mode === "existing"
-  if (memory.name) {
+  const retrievalConfig = memory.retrievalConfig;
+  const hasRetrievalMap =
+    retrievalConfig !== undefined && isHarnessMemoryRetrievalMap(retrievalConfig);
+  if (hasRetrievalMap) {
+    notes.push({
+      category: MEMORY_RETRIEVAL_MAP_NOTE_CATEGORY,
+      message:
+        `Memory "${memory.arn ?? memory.name}" configures per-namespace retrievalConfig ` +
+        `${JSON.stringify(retrievalConfig)}. The exported memory/session.py only supports flat ` +
+        "retrieval tuning and cannot preserve this map (including strategyId or an explicit empty map). " +
+        "Apply the namespace settings manually before using the exported agent.",
+    });
+  }
+  if (memory.name && !memory.arn) {
     const entry: Memory | undefined = projectSpec.memories.find((m) => m.name === memory.name);
     if (!entry) {
       notes.push({
@@ -648,7 +688,7 @@ function resolveMemory(
         strategies: entry.strategies.map(({ type }) => type),
       },
       actorId: memory.actorId,
-      retrievalConfig: memory.retrievalConfig,
+      retrievalConfig: hasRetrievalMap ? undefined : retrievalConfig,
     };
   }
 
@@ -739,8 +779,20 @@ function resolveTools(
       }
       case "remote_mcp": {
         const cfg = configOf(tool, "remoteMcp") as
-          { url: string; headers?: Record<string, string> } | undefined;
+          | {
+              url: string;
+              headers?: Record<string, string>;
+              outboundAuth?: { awsIam?: { service: string; region?: string } };
+            }
+          | undefined;
         if (!cfg) break;
+        if (cfg.outboundAuth?.awsIam) {
+          notes.push({
+            category: MCP_AUTH_NOTE_CATEGORY,
+            message: `Remote MCP tool "${tool.name}" was not exported because it requires SigV4 authentication for ${cfg.outboundAuth.awsIam.service}. Add a signing transport and least-privilege execution-role policy before using this tool in the exported agent.`,
+          });
+          break;
+        }
         const headerKeys = Object.keys(cfg.headers ?? {});
         let headerCredentials: ToolsResolution["remoteMcpTools"][number]["headerCredentials"];
         const toolPythonName = stablePythonIdentifier(tool.name);
@@ -805,10 +857,23 @@ function resolveTools(
               `connection to this runtime in agentcore.json so deploy grants access to it.`,
           });
         const auth = cfg.outboundAuth ?? { awsIam: {} };
-        if ("oauth" in auth && auth.oauth.grantType === "USER_FEDERATION") {
+        if (
+          "oauth" in auth &&
+          auth.oauth.grantType !== undefined &&
+          auth.oauth.grantType !== "CLIENT_CREDENTIALS"
+        ) {
           skip(
-            "it uses the OAuth grant type USER_FEDERATION, which needs a user consent flow the " +
-              "exported agent does not have.",
+            `it uses the OAuth grant type ${auth.oauth.grantType}, which needs ` +
+              (auth.oauth.grantType === "TOKEN_EXCHANGE"
+                ? "a delegated user token"
+                : "a user consent flow") +
+              " the exported agent does not have.",
+          );
+          break;
+        }
+        if ("oauth" in auth && auth.oauth.defaultReturnUrl !== undefined) {
+          skip(
+            "its OAuth defaultReturnUrl cannot be preserved by the exported authentication flow.",
           );
           break;
         }

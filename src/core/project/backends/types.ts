@@ -10,6 +10,7 @@ import type {
 } from "../../../handlers/project/types";
 import type { AwsDeploymentTarget } from "../../../projectSchemas/aws-targets";
 import type { BoxNetwork } from "../boxNetwork";
+import type { HarnessSpec } from "../../../projectSchemas/harness";
 
 export type BuildBackendInput = {
   /** The Box network model of each box runtime, which staging writes the Runtime profile from. */
@@ -29,6 +30,8 @@ export type DeployBackendInput = BuildProjectInput & {
   workloadBuilds?: WorkloadBuilds;
   /** Build sources of the ContainerLocal workloads, resolved with workloadBuilds. */
   localWorkloads?: LocalWorkloadSources;
+  /** Harness settings read alongside workloadBuilds; checked against the synthesized template. */
+  harnessSpecs?: readonly HarnessSpec[];
 } & BuildBackendInput;
 
 export type ResolveDeployedResourcesBackendInput = {

@@ -4,7 +4,6 @@ import type {
   HarnessEnvironmentArtifact,
   HarnessEnvironmentProviderRequest,
   HarnessMemoryConfiguration,
-  HarnessModelConfiguration,
   HarnessSkill,
   HarnessTool,
   HarnessTruncationConfiguration,
@@ -14,7 +13,7 @@ import type { Core } from "../../types.tsx";
 import { coreOptsFromCtx, parseJsonFlag } from "../../utils.tsx";
 import { JsonRendererKey } from "../../../tui";
 import { parameterHelp } from "../parameterHelp.tsx";
-import { toHarnessGatewayModel } from "../liteLlmGateway";
+import { HarnessMutationOptions } from "../mutationOptions";
 
 // updated wraps a PATCH-semantics field: `--<flag> <json>` replaces the value,
 // `--clear-<flag> true` sends an empty wrapper (unsetting it), and omitting
@@ -36,9 +35,7 @@ export const createUpdateHarnessHandler = (core: Core) =>
       flag("system-prompt", "the agent's system prompt", z.string().optional(), {
         help: parameterHelp.systemPrompt,
       }),
-      flag("model", "model configuration (JSON HarnessModelConfiguration)", z.string().optional(), {
-        help: parameterHelp.model,
-      }),
+      ...HarnessMutationOptions.flags,
       flag("tools", "tools available to the agent (JSON HarnessTool[])", z.string().optional(), {
         help: parameterHelp.tools,
       }),
@@ -112,9 +109,7 @@ export const createUpdateHarnessHandler = (core: Core) =>
           harnessId: flags["id"],
           executionRoleArn: flags["execution-role-arn"],
           systemPrompt: flags["system-prompt"] ? [{ text: flags["system-prompt"] }] : undefined,
-          model: toHarnessGatewayModel(
-            parseJsonFlag<HarnessModelConfiguration>("model", flags["model"]),
-          ),
+          ...(await HarnessMutationOptions.resolve(flags)),
           tools: parseJsonFlag<HarnessTool[]>("tools", flags["tools"]),
           skills: parseJsonFlag<HarnessSkill[]>("skills", flags["skills"]),
           allowedTools: flags["allowed-tools"],
