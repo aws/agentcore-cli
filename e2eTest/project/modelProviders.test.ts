@@ -18,10 +18,6 @@ import { TIMEOUT_MS } from "../timeouts";
 // agentcore.json, the key as a project credential and never in agentcore.json, and the model ID in
 // the agent's code. Nothing deploys. Run them with `bun run test:e2e -- --tagsFilter='tui'`.
 
-/** The opt-in build of @aws/agentcore-cdk that can deploy a Box project, as the Box suites use. */
-const BOX_CDK = process.env.AGENTCORE_E2E_BOX_CDK?.trim() || undefined;
-const BOX_DEPLOYS =
-  BOX_CDK !== undefined && spawnSync("box", ["--version"], { stdio: "ignore" }).status === 0;
 /** Box's fixed ingress port for an HTTP agent under `agentcore dev`. */
 const BOX_DEV_PORTS = { HTTP: 8080 } as const;
 const CREATED_RUNTIME_NAME = "agent";
@@ -219,7 +215,7 @@ describe("create with the model choices of the create wizard", { tags: [TAGS.TUI
 // project takes a test key, and the test expects the provider's own refusal of it: that shows the
 // agent's model call left the box through its egress route, with the key, and reached the provider.
 // "blocked by egress control" or no refusal at all fails the test. OpenAICompatible points at the
-// OpenAI API, so its refusal is OpenAI's. They need box on PATH and the AGENTCORE_E2E_BOX_CDK opt-in.
+// OpenAI API, so its refusal is OpenAI's. They need box on PATH.
 
 /** What a provider answers to a key it does not know, in the words each one uses. */
 const INVALID_KEY =
@@ -297,7 +293,7 @@ async function devInvokeOutput(cli: CliRunner, projectDir: string): Promise<stri
   });
 }
 
-describe.skipIf(!BOX_DEPLOYS)(
+describe.skipIf(!BOX_ON_PATH)(
   "dev, build, deploy, invoke the Box template with each model provider and a test key",
   { tags: [TAGS.TUI] },
   () => {
@@ -324,12 +320,6 @@ describe.skipIf(!BOX_DEPLOYS)(
           ...("apiBase" in c && { apiBase: c.apiBase }),
           ...("modelId" in c && { modelId: c.modelId }),
         });
-        const installed = await runCommand(
-          "npm",
-          ["install", "--no-audit", "--no-fund", `@aws/agentcore-cdk@${BOX_CDK}`],
-          join(projectDir, "agentcore", "cdk"),
-        );
-        expect(installed.exitCode).toBe(0);
 
         const dev = await devInvokeOutput(cli, projectDir);
         expect(dev).not.toMatch(/blocked by egress control/);

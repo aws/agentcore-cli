@@ -190,15 +190,6 @@ jobs:
       - name: Allow user namespaces for box
         if: matrix.name == 'Linux-arm64'
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      # The Box tests that deploy install the @aws/agentcore-cdk release that the CLI pins for new
-      # projects in src/assets/cdk/package.json (AGENTCORE_E2E_BOX_CDK in
-      # e2eTest/project/templates.test.ts), which deploys Box projects since 1.5.0.
-      - name: Use the pinned L3 constructs for the Box tests
-        if: matrix.name == 'macOS' || matrix.name == 'Linux-arm64'
-        shell: bash
-        run: |
-          VERSION=$(node -p 'require("./src/assets/cdk/package.json").dependencies["@aws/agentcore-cdk"]')
-          echo "AGENTCORE_E2E_BOX_CDK=${VERSION}" >> "$GITHUB_ENV"
       - name: Build CLI
         if: inputs.npmVersion == ''
         run: bun run build
