@@ -43,7 +43,7 @@ import type {
 } from "../handlers/harness/types";
 import type { RuntimeShellSession } from "../handlers/runtime/types";
 import { createHarnessShellOpener, type OpenHarnessShell } from "./harnessShell";
-import { createBearerHarnessClient } from "./harnessBearer";
+import { createBearerHarnessClient, HARNESS_REQUEST_HANDLER_OPTIONS } from "./harnessBearer";
 import { InputValidationError } from "../errors";
 import type { AwsClients, CoreOptions } from "./types";
 import { abortable } from "./abortable";
@@ -213,7 +213,10 @@ export class HarnessClient implements CoreHarnessClient {
     const { bearerToken, ...sdkRequest } = request;
     const client =
       bearerToken === undefined
-        ? this.clients.data(toClientConfig(options))
+        ? this.clients.data({
+            ...toClientConfig(options),
+            requestHandler: HARNESS_REQUEST_HANDLER_OPTIONS,
+          })
         : createBearerHarnessClient(options, bearerToken);
     let response: InvokeHarnessResponse;
     try {

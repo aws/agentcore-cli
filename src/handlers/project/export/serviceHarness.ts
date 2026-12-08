@@ -80,6 +80,7 @@ export function mapServiceHarnessToSpec(harness: Harness): {
       .map((skill) => mapSkill(skill, notes))
       .filter((skill) => skill !== undefined),
     allowedTools: harness.allowedTools,
+    hooks: harness.hooks,
     memory: mapMemory(harness.memory, notes),
     maxIterations: harness.maxIterations ?? undefined,
     maxTokens: harness.maxTokens ?? undefined,
@@ -125,6 +126,7 @@ function mapModel(model: Harness["model"]): Record<string, unknown> {
     return clean({
       provider: "open_ai",
       modelId: c.modelId,
+      apiBase: c.apiBase,
       apiKeyArn: c.apiKeyArn,
       apiFormat: c.apiFormat,
       temperature: c.temperature,
@@ -209,8 +211,8 @@ function mapMemory(
       notes.push({
         category: MEMORY_TUNING_NOTE_CATEGORY,
         message:
-          `The service harness configured external memory${messagesCount !== undefined ? ` messagesCount=${messagesCount}` : ""}` +
-          `${retrievalConfig !== undefined ? " with per-namespace retrieval tuning" : ""}. ` +
+          `The service harness configured external memory ${arn}${messagesCount !== undefined ? ` messagesCount=${messagesCount}` : ""}` +
+          `${retrievalConfig !== undefined ? ` with per-namespace retrieval tuning retrievalConfig=${JSON.stringify(retrievalConfig)}` : ""}. ` +
           "The exported runtime cannot apply those settings until the external memory is wired manually.",
       });
     }

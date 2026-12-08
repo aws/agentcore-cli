@@ -48,6 +48,25 @@ async function scaffold(overrides: Partial<z.input<typeof HarnessSpecSchema>> = 
   return { directory, path, yaml, data: parse(yaml) };
 }
 
+test.each(
+  [
+    undefined,
+    [],
+    [
+      {
+        beforeInvocation: {
+          name: "guard",
+          target: { lambda: { arn: "arn:aws:lambda:us-west-2:123456789012:function:guard:live" } },
+        },
+      },
+    ],
+  ].map((hooks) => ({ hooks })),
+)("preserves lifecycle hooks in shared project scaffolding: %j", async ({ hooks }) => {
+  const { data } = await scaffold({ hooks });
+  expect(data.hooks).toEqual(hooks);
+  expect(HarnessYamlSchema.parse(data).hooks).toEqual(hooks);
+});
+
 test("scaffolds valid YAML with inactive examples and a resolvable prompt", async () => {
   const { directory, yaml, data } = await scaffold();
   expect((await readdir(directory)).sort()).toEqual(["harness.yaml", "system-prompt.md"]);

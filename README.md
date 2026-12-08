@@ -63,6 +63,21 @@ The same flags work with `agentcore harness invoke --id <harness-id>`. You can a
 Harness by ARN with `agentcore invoke --harness <harness-arn>`, but the CLI still looks up
 its configuration before invoking it. `--bearer-token file://<path>` reads a token from a file.
 
+Harness invocation also accepts per-turn model, system-prompt, tools, skills, allowlist and
+execution-limit overrides, plus `--actor-id` and Runtime-compatible tracing flags. These do not
+change the deployed defaults or project files. `--messages file://messages.json` accepts ordered
+structured messages, including inline-function results continued with the same `--session-id`;
+the CLI never executes model-requested functions locally. Inspect the completed response's final
+`stopReason` before acting on a `tool_use` handoff.
+
+Configure persistent lifecycle hooks with `harness create/update --hooks file://hooks.json` or
+`hooks` in `app/<name>/harness.yaml`. Hook targets require scoped execution-role permissions;
+the imperative baseline role does not grant them and updates do not modify IAM. Project-managed
+roles receive scoped target grants from the supporting CDK release. JSON invocation output adds
+`hookEvents` when present, including events arriving after the final message stop. See
+[Harness configuration and examples](docs/harness-project-configuration.md) and the
+[capability/release audit](docs/harness-feature-parity.md).
+
 To start from code you own instead, pick a template (`agentcore create --help` lists them):
 
 ```bash

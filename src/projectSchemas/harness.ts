@@ -11,7 +11,7 @@ import {
   S3FilesAccessPointConfigSchema,
   SessionStorageSchema,
 } from "./runtime";
-import { AuthorizerConfigSchema, RuntimeAuthorizerTypeSchema } from "./auth";
+import { AllowedScopeSchema, AuthorizerConfigSchema, RuntimeAuthorizerTypeSchema } from "./auth";
 import { ConnectionSchema } from "./connections";
 import { uniqueBy } from "./zod-util";
 import { TagsSchema } from "./tags";
@@ -128,18 +128,15 @@ export const HarnessModelSchema = z
         path: ["apiKeyArn"],
       });
     }
-    if (model.apiBase !== undefined && model.provider !== "lite_llm") {
+    if (
+      model.apiBase !== undefined &&
+      model.provider !== "lite_llm" &&
+      model.provider !== "open_ai"
+    ) {
       ctx.addIssue({
         code: "custom",
-        message: 'apiBase is only supported for the "lite_llm" provider',
+        message: 'apiBase is only supported for the "lite_llm" and "open_ai" providers',
         path: ["apiBase"],
-      });
-    }
-    if (model.additionalParams !== undefined && model.provider !== "lite_llm") {
-      ctx.addIssue({
-        code: "custom",
-        message: 'additionalParams is only supported for the "lite_llm" provider',
-        path: ["additionalParams"],
       });
     }
   });
@@ -195,11 +192,34 @@ export const HarnessToolNameSchema = z
     /^[a-zA-Z0-9_-]+$/,
     "Tool name must contain only alphanumeric characters, hyphens, and underscores (1-64 chars)",
   );
+export const HarnessRemoteMcpOutboundAuthSchema = z.union([
+  z
+    .object({
+      awsIam: z
+        .object({
+          service: z
+            .string()
+            .min(1)
+            .max(64)
+            .regex(/^[a-zA-Z0-9._-]+$/),
+          region: z
+            .string()
+            .min(1)
+            .max(32)
+            .regex(/^[a-zA-Z0-9-]+$/)
+            .optional(),
+        })
+        .strict(),
+    })
+    .strict(),
+  z.object({ none: z.object({}).strict() }).strict(),
+]);
 export const RemoteMcpConfigSchema = z
   .object({
     remoteMcp: z.object({
       url: z.string().min(1),
       headers: z.record(z.string(), z.string()).optional(),
+      outboundAuth: HarnessRemoteMcpOutboundAuthSchema.optional(),
     }),
   })
   .strict();
@@ -217,7 +237,12 @@ export const AgentCoreCodeInterpreterConfigSchema = z
     }),
   })
   .strict();
-export const GatewayOAuthGrantTypeSchema = z.enum(["CLIENT_CREDENTIALS", "USER_FEDERATION"]);
+export const GatewayOAuthGrantTypeSchema = z.enum([
+  "CLIENT_CREDENTIALS",
+  "USER_FEDERATION",
+  "AUTHORIZATION_CODE",
+  "TOKEN_EXCHANGE",
+]);
 export const HarnessGatewayOutboundAuthSchema = z.union([
   z.object({ awsIam: z.object({}) }),
   z.object({ none: z.object({}) }),
@@ -226,6 +251,12 @@ export const HarnessGatewayOutboundAuthSchema = z.union([
       providerArn: z.string().min(1),
       scopes: z.array(z.string().min(1)),
       grantType: GatewayOAuthGrantTypeSchema.optional(),
+      defaultReturnUrl: z
+        .string()
+        .min(1)
+        .max(2048)
+        .regex(/^\w+:(\/?\/?)[^\s]+$/)
+        .optional(),
       customParameters: z.record(z.string(), z.string()).optional(),
     }),
   }),
@@ -316,6 +347,26 @@ export const HarnessMemoryRetrievalConfigSchema = z
     message: "retrievalConfig must specify at least one of topK or relevanceScore",
   });
 export type HarnessMemoryRetrievalConfig = z.infer<typeof HarnessMemoryRetrievalConfigSchema>;
+
+/** Service-shaped retrieval settings, keyed by namespace. An explicit empty map stays empty. */
+export const HarnessMemoryRetrievalMapSchema = z.record(
+  z.string(),
+  z
+    .object({
+      topK: z.number().int().optional(),
+      relevanceScore: z.number().optional(),
+      strategyId: z.string().optional(),
+    })
+    .strict(),
+);
+export type HarnessMemoryRetrievalMap = z.infer<typeof HarnessMemoryRetrievalMapSchema>;
+
+export function isHarnessMemoryRetrievalMap(
+  config: HarnessMemoryRetrievalConfig | HarnessMemoryRetrievalMap,
+): config is HarnessMemoryRetrievalMap {
+  // A valid flat shorthand has at least one numeric value; map values are always objects.
+  return Object.values(config).every((value) => typeof value === "object" && value !== null);
+}
 export const ManagedMemoryStrategySchema = z.enum([
   "SEMANTIC",
   "SUMMARIZATION",
@@ -337,7 +388,9 @@ const ExistingMemoryRefSchema = z
     arn: z.string().min(1).optional(),
     actorId: z.string().optional(),
     messagesCount: z.number().int().min(1).optional(),
-    retrievalConfig: HarnessMemoryRetrievalConfigSchema.optional(),
+    retrievalConfig: z
+      .union([HarnessMemoryRetrievalConfigSchema, HarnessMemoryRetrievalMapSchema])
+      .optional(),
   })
   .strict()
   .refine((m) => m.arn != null || m.name != null, {
@@ -345,11 +398,15 @@ const ExistingMemoryRefSchema = z
     path: ["name"],
   })
   .superRefine((ref, ctx) => {
-    if (ref.arn && ref.retrievalConfig !== undefined) {
+    if (
+      ref.arn &&
+      ref.retrievalConfig !== undefined &&
+      !isHarnessMemoryRetrievalMap(ref.retrievalConfig)
+    ) {
       ctx.addIssue({
         code: "custom",
         message:
-          "retrievalConfig is not supported when memory is referenced by `arn` (per-namespace tuning is only resolvable for a by-name reference). Reference the memory by `name` only, or drop retrievalConfig.",
+          "Flat retrievalConfig is not supported when memory is referenced by `arn` (namespace discovery requires a by-name reference). Use a namespace-to-config map, reference the memory by `name` only, or drop retrievalConfig.",
         path: ["retrievalConfig"],
       });
     }
@@ -484,6 +541,95 @@ export function looksLikeLegacyPromptPath(value: string): boolean {
   if (!/^\S+$/.test(v)) return false;
   return /^\.\.?\//.test(v) || /\.(md|txt)$/i.test(v);
 }
+/** Service-shaped lifecycle hooks. Omission and an explicit empty list are distinct. */
+export const HarnessHookTargetSchema = z.union([
+  z
+    .object({
+      lambda: z
+        .object({
+          arn: z
+            .string()
+            .min(20)
+            .max(2048)
+            .regex(/^arn:aws(-[^:]+)?:lambda:[a-z0-9-]+:[0-9]{12}:function:.+$/),
+          timeoutSeconds: z.number().int().min(1).max(900).optional(),
+          failureMode: z.enum(["allow", "deny"]).optional(),
+        })
+        .strict(),
+    })
+    .strict(),
+  z
+    .object({
+      sns: z
+        .object({
+          arn: z
+            .string()
+            .min(20)
+            .max(2048)
+            .regex(/^arn:aws(-[^:]+)?:sns:[a-z0-9-]+:[0-9]{12}:.+$/),
+        })
+        .strict(),
+    })
+    .strict(),
+  z
+    .object({
+      eventBridge: z
+        .object({
+          arn: z
+            .string()
+            .min(20)
+            .max(2048)
+            .regex(/^arn:aws(-[^:]+)?:events:[a-z0-9-]+:[0-9]{12}:event-bus\/.+$/),
+        })
+        .strict(),
+    })
+    .strict(),
+]);
+const HarnessHookConfigurationSchema = z
+  .object({
+    name: z
+      .string()
+      .min(1)
+      .max(64)
+      .regex(
+        /^[a-zA-Z0-9_-]+$/,
+        "Hook names must contain only letters, digits, hyphens, and underscores (1-64 characters)",
+      ),
+    target: HarnessHookTargetSchema,
+  })
+  .strict();
+export const HarnessHookSchema = z.union([
+  z.object({ beforeInvocation: HarnessHookConfigurationSchema }).strict(),
+  z.object({ afterInvocation: HarnessHookConfigurationSchema }).strict(),
+  z.object({ beforeToolCall: HarnessHookConfigurationSchema }).strict(),
+  z.object({ afterToolCall: HarnessHookConfigurationSchema }).strict(),
+]);
+export type HarnessHook = z.infer<typeof HarnessHookSchema>;
+export const HarnessHooksSchema = z
+  .array(HarnessHookSchema)
+  .max(20)
+  .superRefine(
+    uniqueBy(
+      (hook) => Object.values(hook)[0]!.name,
+      (name) => `Duplicate hook name: ${name}`,
+    ),
+  );
+
+export const HarnessAuthorizerConfigSchema = z.object({
+  customJwtAuthorizer: AuthorizerConfigSchema.shape.customJwtAuthorizer
+    .unwrap()
+    .safeExtend({
+      advertisedScopeMapping: z
+        .record(AllowedScopeSchema, AllowedScopeSchema)
+        .refine(
+          (mapping) => Object.keys(mapping).length >= 1 && Object.keys(mapping).length <= 50,
+          "advertisedScopeMapping must contain 1-50 entries",
+        )
+        .optional(),
+    })
+    .optional(),
+});
+
 export const HarnessSpecSchema = z
   .object({
     name: HarnessNameSchema,
@@ -509,6 +655,7 @@ export const HarnessSpecSchema = z
       ),
     skills: z.array(HarnessSkillSchema).default([]),
     allowedTools: z.array(AllowedToolSchema).optional(),
+    hooks: HarnessHooksSchema.optional(),
     memory: HarnessMemoryRefSchema.optional(),
     maxIterations: z.number().int().min(1).optional(),
     maxTokens: z.number().int().min(1).optional(),
@@ -536,7 +683,7 @@ export const HarnessSpecSchema = z
       })
       .optional(),
     authorizerType: RuntimeAuthorizerTypeSchema.optional(),
-    authorizerConfiguration: AuthorizerConfigSchema.optional(),
+    authorizerConfiguration: HarnessAuthorizerConfigSchema.optional(),
     connections: z.array(ConnectionSchema).optional(),
     tags: TagsSchema.optional(),
   })
@@ -895,7 +1042,10 @@ export function encodeHarnessYaml(spec: HarnessSpec): Record<string, unknown> {
         })
       : undefined,
     lifecycleConfiguration: lifecycleConfig,
-    filesystemConfigurations: mounts.length ? mounts : undefined,
+    filesystemConfigurations:
+      mounts.length || efsAccessPoints !== undefined || s3AccessPoints !== undefined
+        ? mounts
+        : undefined,
   });
   return withoutUndefined({
     name,

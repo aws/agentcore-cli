@@ -90,6 +90,79 @@ invoke, digest pinning, a named endpoint, an image update that keeps the Runtime
 of build resources, and stack teardown. They never create or publish the image fixtures. Their
 projects use the standard e2e prefix, so the setup sweep removes stacks left by an interrupted run.
 
+## Harness feature parity (isolated live AWS)
+
+This suite uses a dedicated configuration that **does not load the general stale-stack cleanup
+hook**. It creates only uniquely named test stacks/harnesses, records a ledger and command results,
+and deletes its own resources in teardown. It requires AWS CLI v2, live credentials with the
+necessary deployment permissions, model access, and the built Node CLI. The declarative case
+requires the newly packed L3 package, not a root-level link:
+
+```sh
+# In the L3 repository:
+npm run build
+npm pack --ignore-scripts --pack-destination /tmp
+
+# In the CLI repository:
+bun run build
+export AWS_REGION=us-west-2
+export AGENTCORE_HARNESS_PARITY=1
+export AGENTCORE_HARNESS_ACCOUNT="$(aws sts get-caller-identity --query Account --output text)"
+export AGENTCORE_CLI_PATH="node $PWD/dist/index.js"
+export AGENTCORE_CDK_PACKAGE=/tmp/aws-agentcore-cdk-1.6.0.tgz
+bunx vitest run --config vitest.harness-parity.config.ts
+```
+
+Use the exact tarball just built, not a stale tarball with the same package version. The suite
+checks the generated application's lockfile integrity and resolved `aws-cdk-lib`, the synthesized
+and deployed `Hooks`, in-place resource IDs, and actual hook delivery via test SQS consumers.
+The project tests cover the old dependency pin syncing to the new vended pin. Resources include
+Lambda, SNS, EventBridge, SQS, Cognito, IAM, Memory, and harnesses; they incur real AWS charges.
+Do not run this against an account you are not authorized to use for these bounded resources.
+
+The default inline-function continuation uses text content. Set
+`AGENTCORE_HARNESS_JSON_CALLBACK=1` to reproduce the separately documented live service error
+for JSON tool-result content. This is an expected investigation path, not a passing parity gate.
+See [the capability and verification report](../docs/harness-feature-parity.md) for the concrete
+service blocker and recorded results. Tests inspect the final response before submitting a result
+and never execute model-requested tools locally.
+
+Additional isolated Harness suites use the same built CLI, explicit account/Region, and exact L3
+artifact. Obtain `CREDENTIAL_EXPIRATION` from the credential issuer; do not invent a future time.
+Each suite uses its own uniquely named resources and ledger, not the general stale-stack sweep:
+
+```sh
+AGENTCORE_ADDITIONAL_PARITY=1 \
+AGENTCORE_ADDITIONAL_CREDENTIAL_EXPIRATION="$CREDENTIAL_EXPIRATION" \
+  bunx vitest run --config e2eTest/harness/additional-parity.config.ts
+
+AGENTCORE_HARNESS_ENV_CAP=1 \
+  bunx vitest run --config vitest.harness-env.config.ts
+
+AGENTCORE_HARNESS_REMOVAL_CHECK=1 \
+  bunx vitest run --config vitest.harness-parity.config.ts \
+  --testNamePattern='declarative explicit hook removal'
+
+AGENTCORE_PROVIDER_PARITY=1 \
+AGENTCORE_PROVIDER_CREDENTIAL_EXPIRATION="$CREDENTIAL_EXPIRATION" \
+  bunx vitest run --config e2eTest/harness/provider-parity.config.ts
+```
+
+The additional suite exercises real IAM-signed MCP calls, nonempty skills and namespace-map
+memory. The environment test uses 3,000 characters (above the old 2,048 validator cap); setting
+`AGENTCORE_HARNESS_ENV_LENGTH=5000` reproduces the service's 4,000-character **aggregate**
+environment rejection despite its 5,000-character per-value schema. The hook-removal case first
+verifies the CLI refuses omission of a previously nonempty list, then clears explicitly with `[]`
+and checks service state and obsolete IAM grant removal.
+
+The provider suite uses an owned OpenAI-compatible Lambda endpoint and throwaway Identity key,
+not a real OpenAI credential. It deliberately fails on the current backing-service rejection of
+`advertisedScopeMapping`; `AGENTCORE_PROVIDER_NO_ADVERTISED_SCOPE=1` selects a separately labeled
+control, not a silent fallback. The optional negative ID-token probe also observed an untriaged
+HTTP 500. See the verification report rather than treating every suite as green. Tests remove
+owned resources and exact owned template-object versions, leaving shared bootstrap infrastructure
+intact. Preserve the credential source until every suite's teardown finishes.
+
 ## Read-only payment acceptance
 
 See [payment inputs](../docs/payments.md#dependency-and-acceptance-gates) for required sandbox

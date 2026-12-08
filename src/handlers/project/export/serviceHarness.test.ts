@@ -37,6 +37,19 @@ function serviceHarness(overrides: Partial<Harness> = {}): Harness {
   } as Harness;
 }
 
+test("preserves service hooks for the export plan's behavior-loss warning", () => {
+  const hooks = [
+    {
+      beforeInvocation: {
+        name: "guard",
+        target: { lambda: { arn: "arn:aws:lambda:us-west-2:111122223333:function:guard:live" } },
+      },
+    },
+  ];
+  expect(mapServiceHarnessToSpec(serviceHarness({ hooks })).spec.hooks).toEqual(hooks);
+  expect(mapServiceHarnessToSpec(serviceHarness({ hooks: [] })).spec.hooks).toEqual([]);
+});
+
 describe("harness ARN helpers", () => {
   test("extracts the harness id and region from an ARN", () => {
     expect(harnessIdFromArn(ARN)).toBe("h-abc123");
@@ -323,7 +336,7 @@ describe("mapServiceHarnessToSpec", () => {
             arn: "arn:aws:bedrock-agentcore:us-west-2:111122223333:memory/m-1",
             messagesCount: 12,
             retrievalConfig: {
-              "/users/{actorId}/facts": { topK: 8, relevanceScore: 0.7 },
+              "/users/{actorId}/facts": { topK: 8, relevanceScore: 0.7, strategyId: "strategy123" },
             },
           },
         },
@@ -332,6 +345,9 @@ describe("mapServiceHarnessToSpec", () => {
 
     expect(spec.memory).toMatchObject({ mode: "existing", messagesCount: 12 });
     expect(notes.map((note) => note.category)).toEqual([MEMORY_TUNING_NOTE_CATEGORY]);
+    expect(notes[0]!.message).toContain("memory/m-1");
+    expect(notes[0]!.message).toContain("/users/{actorId}/facts");
+    expect(notes[0]!.message).toContain("strategy123");
   });
 
   test("rejects a VPC harness without explicit subnets/security groups before anything is written", () => {

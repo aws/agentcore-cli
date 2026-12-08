@@ -78,10 +78,7 @@ describe("harness custom validation", () => {
       apiKeyCredentialName: "harnessOpenAIApiKey",
     });
   });
-  // The pinned @aws/agentcore-cdk rejects additionalParams on every provider but lite_llm, and
-  // re-parses harness.yaml at synth — so accepting it here would defer the failure to
-  // `agentcore build` instead of surfacing it at authoring time.
-  it("accepts additional parameters only for the lite_llm provider", () => {
+  it("accepts additional parameters for every supported provider", () => {
     expect(
       HarnessModelSchema.safeParse({
         provider: "lite_llm",
@@ -99,7 +96,7 @@ describe("harness custom validation", () => {
           ...model,
           additionalParams: { custom_parameter: true },
         }).success,
-      ).toBe(false);
+      ).toBe(true);
     }
   });
   it("validates provider-specific API formats through the shared helper", () => {

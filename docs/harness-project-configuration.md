@@ -7,7 +7,9 @@
 - [System prompt](#system-prompt)
 - [Memory](#memory)
 - [Tools and tool access](#tools-and-tool-access)
+- [Lifecycle hooks](#lifecycle-hooks)
 - [Skills](#skills)
+- [Per-invocation overrides and inline functions](#per-invocation-overrides-and-inline-functions)
 - [Conversation context and invocation limits](#conversation-context-and-invocation-limits)
 - [Environment and containers](#environment-and-containers)
 - [Networking and authentication](#networking-and-authentication)
@@ -66,12 +68,12 @@ Select one configuration under `model`: `bedrockModelConfig`, `openAiModelConfig
 `geminiModelConfig`, or `liteLlmModelConfig`. Each requires `modelId`. Choose a
 model supported by the selected provider and API format.
 
-| Provider   | Credentials                    | Provider-specific options                                          |
-| ---------- | ------------------------------ | ------------------------------------------------------------------ |
-| `bedrock`  | Harness execution role         | `apiFormat`: `converse_stream`, `responses`, or `chat_completions` |
-| `open_ai`  | `apiKeyArn` is required        | `apiFormat`: `responses` or `chat_completions`                     |
-| `gemini`   | `apiKeyArn` is required        | `topK`: integer from 0 to 500                                      |
-| `lite_llm` | Gateway credential is required | CLI authoring requires the gateway's `apiBase` URL                 |
+| Provider   | Credentials                                                 | Provider-specific options                                                  |
+| ---------- | ----------------------------------------------------------- | -------------------------------------------------------------------------- |
+| `bedrock`  | Harness execution role                                      | `apiFormat`: `converse_stream`, `responses`, or `chat_completions`         |
+| `open_ai`  | `apiKeyArn` is required                                     | `apiFormat`: `responses` or `chat_completions`; optional trusted `apiBase` |
+| `gemini`   | `apiKeyArn` is required                                     | `topK`: integer from 0 to 500                                              |
+| `lite_llm` | Optional in native YAML; required for CLI gateway authoring | Native provider ID or explicit gateway route                               |
 
 `apiKeyArn` identifies an AgentCore Identity API-key credential provider, not a
 raw API key or a Secrets Manager secret ARN. The execution role needs permission
@@ -84,6 +86,14 @@ For example, Claude Sonnet 5 and 5.5 reject `temperature`; leave it unset for th
 Check the selected model's parameter support before enabling tuning fields.
 `maxTokens` inside the selected model configuration limits output for each model call. The top-level `maxTokens`
 field applies across the invocation, which can make several model calls.
+
+**Known live limitation:** the persisted Bedrock `additionalParams` path tested through
+CloudFormation currently converts numeric JSON values to strings, causing runtime model calls
+to fail type validation. The synthesized template retains the numbers; the exact service/provider
+layer causing the conversion has not been isolated. Use the typed `maxTokens`, `temperature`, and
+`topP` model fields for those settings, or numeric invocation-only overrides. String-only provider
+metadata was tested separately. Do not assume arbitrary numeric provider JSON deploys losslessly
+until this service issue is resolved; see the [verification report](harness-feature-parity.md).
 
 For Bedrock:
 
@@ -148,11 +158,16 @@ This narrows newly authored CLI configurations to gateway routing. Existing
 Harness API/CDK configurations and files remain compatible with direct LiteLLM
 SDK models. Reading, deploying, or exporting them does not rewrite the model;
 an unchanged legacy model is also preserved during unrelated wizard updates.
-Changing a LiteLLM model through the CLI requires the gateway configuration.
+Changing a LiteLLM model through the existing `--model` authoring path requires the gateway configuration.
+Imperative `harness create`, `harness update`, and invocation also accept an explicit
+`--native-model` alternative with the API's tagged-union shape. It preserves a native
+LiteLLM provider-qualified model ID unchanged and leaves `apiBase` and `apiKeyArn` optional.
+It is mutually exclusive with `--model`; existing gateway safeguards are not weakened.
 
-Do not set `apiFormat` for `gemini` or `lite_llm`, `topK` for other providers,
-or `apiBase` outside `lite_llm` in this YAML format.
-LiteLLM also accepts `model.liteLlmModelConfig.additionalParams` for provider-specific options.
+Do not set `apiFormat` for `gemini` or `lite_llm`, or `topK` for other providers.
+`apiBase` is supported by `openAiModelConfig` and `liteLlmModelConfig` only.
+All four model configurations accept `additionalParams` for provider-specific options.
+These parameters may override model request behavior; only supply trusted configuration.
 When authoring a gateway model through the CLI, `additionalParams` cannot override
 `model`, `api_base`, `base_url`, `custom_llm_provider`, `use_litellm_proxy`, or
 `fallbacks`. Configure routing and fallbacks on the gateway instead.
@@ -243,10 +258,28 @@ memory:
 ```
 
 An explicit `actorId` scopes memory to that actor. Do not use a single fixed actor
-for unrelated users who should have separate memory. `retrievalConfig` is not
-supported with an ARN reference in this YAML format because the project cannot
-resolve that memory's strategy namespaces. Managed-memory settings such as
-`strategies` and `eventExpiryDuration` do not belong under `agentCoreMemoryConfiguration`.
+for unrelated users who should have separate memory. Override it per invocation with
+`--actor-id`, independently of Runtime end-user identity.
+
+An ARN or name reference can instead supply the API's explicit namespace map:
+
+```yaml
+memory:
+  agentCoreMemoryConfiguration:
+    arn: arn:aws:bedrock-agentcore:us-west-2:123456789012:memory/ConversationMemory-AbCdEf1234
+    retrievalConfig:
+      /users/{actorId}/facts:
+        topK: 5
+        relevanceScore: 0.5
+        strategyId: semantic-AbCdEf1234
+```
+
+Map values optionally contain integer `topK`, numeric `relevanceScore`, and string
+`strategyId`; namespace keys are preserved verbatim. An explicit map needs no project
+namespace discovery. `retrievalConfig: {}` is preserved as an empty map. The older flat
+shorthand still requires a by-name reference, and cannot be mixed with namespace entries.
+Managed-memory settings such as `strategies` and `eventExpiryDuration` do not belong under
+`agentCoreMemoryConfiguration`. Export warns when it cannot preserve per-namespace tuning.
 
 ### Disabled Memory
 
@@ -304,6 +337,15 @@ Remote MCP `headers` is a string-to-string map. Header values are configuration,
 not a secret store. The service supports API-key provider references such as
 `${arn:aws:bedrock-agentcore:...}` instead of a raw key.
 
+Remote MCP also accepts `outboundAuth` with exactly one of `none: {}` or
+`awsIam: { service: execute-api, region: us-west-2 }`. `service` is the SigV4 service name;
+`region` is optional and defaults in the service to the harness Region. Requests are signed
+with the execution role. The CLI cannot infer an endpoint's resource ARN or IAM actions
+from its URL, so grant the required endpoint permissions separately. For a Lambda function
+URL using `service: lambda`, this includes `lambda:InvokeFunctionUrl` and
+`lambda:InvokeFunction` scoped to the function, with the function-URL conditions described
+in the [security guide](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/harness-security.html).
+
 Gateway `outboundAuth` chooses how the Harness calls the Gateway. Use exactly
 one of `awsIam`, `none`, or `oauth`. For OAuth:
 
@@ -321,9 +363,15 @@ tools:
             grantType: CLIENT_CREDENTIALS
 ```
 
-OAuth also accepts `USER_FEDERATION` and a string map of `customParameters`.
-These settings do not replace the Gateway's caller authorization or the
-execution role's required permissions.
+OAuth also accepts `AUTHORIZATION_CODE`, `TOKEN_EXCHANGE`, a string map of `customParameters`,
+and `defaultReturnUrl` (a URI of 1–2048 characters). The existing project shorthand
+`USER_FEDERATION` remains accepted and is mapped to `AUTHORIZATION_CODE`, preserving existing
+wizard submissions. **The service explicitly does not support `AUTHORIZATION_CODE` for
+Harness outbound authentication to Gateway, even with `defaultReturnUrl`.** Accepting the shared
+API/CloudFormation shape does not implement that flow; the legacy alias is retained only for
+compatibility. See [HarnessGatewayOutboundAuth](https://docs.aws.amazon.com/bedrock-agentcore-control/latest/APIReference/API_HarnessGatewayOutboundAuth.html).
+These settings do not replace the Gateway's caller authorization or the execution role's required permissions. Export warns rather than silently downgrading an OAuth
+flow or dropping its callback URL.
 
 An inline function declares a tool that your caller implements. It does not
 upload a function to the Harness environment:
@@ -343,9 +391,9 @@ tools:
           required: [amount]
 ```
 
-Use an SDK caller that handles the tool call and returns its result in the same
-session. The CLI's prompt-based invoke commands do not implement that handoff
-for your application.
+Use an SDK caller or the CLI's `--messages` option to submit the matching tool result
+in the same session. The CLI does not execute model-requested tools locally. See
+[inline-function continuation](#per-invocation-overrides-and-inline-functions).
 
 ### Allowed Tools
 
@@ -364,11 +412,87 @@ that entry, and patterns such as `@research/read_*` select matching tools.
 
 This is not an IAM policy and does not grant access to AWS resources. It also
 does not restrict direct command execution through `harness exec`.
-Do not use an empty list as a deny-all policy: the current CDK mapper omits an
-empty list when creating the Harness.
+An explicitly supplied `allowedTools: []` is preserved by deployment. It selects no tools;
+it is still not a substitute for IAM policy or a restriction on direct command execution.
 
 See [Harness tools](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/harness-tools.html)
 for tool behavior and allowlist patterns.
+
+## Lifecycle Hooks
+
+`hooks` is a persistent resource setting, not an invocation override. It uses the API's
+`HarnessHook[]` shape:
+
+```yaml
+hooks:
+  - beforeInvocation:
+      name: validate_request
+      target:
+        lambda:
+          arn: arn:aws:lambda:us-west-2:123456789012:function:validate-request:live
+          timeoutSeconds: 5
+          failureMode: deny
+  - afterToolCall:
+      name: notify_tool_result
+      target:
+        sns:
+          arn: arn:aws:sns:us-west-2:123456789012:tool-events
+  - afterInvocation:
+      name: audit_invocation
+      target:
+        eventBridge:
+          arn: arn:aws:events:us-west-2:123456789012:event-bus/harness-events
+```
+
+Each entry has exactly one event key: `beforeInvocation`, `afterInvocation`,
+`beforeToolCall`, or `afterToolCall`. Each `target` has exactly one of `lambda`, `sns`, or
+`eventBridge`. Names must be unique across all event types, 1–64 characters matching
+`^[a-zA-Z0-9_-]+$`. A harness accepts at most 20 hooks; malformed unions and duplicate
+names fail validation rather than losing fields.
+
+Lambda returns `{"decision":"allow"}` or `{"decision":"deny","reason":"..."}`. Its optional
+`timeoutSeconds` is 1–900 (service default 60); `failureMode` is lowercase `allow` or `deny`
+(service default `deny`) for errors, timeouts, and invalid responses. The CLI does not fill
+these defaults. Context truncation is delivered to the function and is not a failure-mode
+trigger. Before-invocation deny stops the turn; before-tool deny skips the call;
+after-tool deny keeps its result then stops; after-invocation decisions cannot retract output.
+SNS and EventBridge are asynchronous notifications without decisions.
+
+For a construct-managed execution role, deployment grants only `lambda:InvokeFunction`,
+`sns:Publish`, or `events:PutEvents` on the configured target ARNs, including Lambda alias
+or version qualifiers. Imported roles are immutable: their owner must attach those policies.
+Cross-account targets additionally need resource policies permitting the execution role.
+
+To replace hooks, edit the list and redeploy. To clear them, use `hooks: []` and redeploy.
+Keep the explicit empty list when removing hooks. Live testing showed that the current
+CloudFormation provider retains hooks when their property is omitted, even though the old IAM
+grants disappear. The CLI refuses that transition when it can inspect a prior nonempty hook
+configuration and asks for `hooks: []` instead. This does not introduce an empty default into
+old projects. After a successful explicit clear, omission is safe; direct CDK callers must
+also clear explicitly rather than assuming omission removes hooks. Projects with no hooks do
+not acquire hooks by default. Deployment checks the synthesized template and refuses an L3
+package that silently discards a configured hooks list. Install a release containing this
+feature before using it; see the [capability and release audit](harness-feature-parity.md).
+
+The imperative equivalent is:
+
+```sh
+agentcore harness create --name Hooked --execution-role-arn "$ROLE_ARN" \
+  --hooks file://hooks.json --client-token "$(uuidgen)"
+agentcore harness update --id "$HARNESS_ID" --hooks file://replacement-hooks.json
+agentcore harness update --id "$HARNESS_ID" --max-iterations 8 # retains hooks
+agentcore harness update --id "$HARNESS_ID" --hooks '[]'       # removes hooks
+```
+
+`hooks.json` contains the same list as the YAML `hooks` field. Inline JSON is also accepted;
+stdin is not. The imperative automatically provisioned baseline role has **no hook-target
+permissions**, and `harness update` never provisions or updates role policies. Supply a
+suitably scoped role or have its owner grant the targets before invoking. `--client-token`
+is available on all six harness/endpoint mutation commands; omit it to retain SDK-generated
+idempotency tokens. It is not a persistent YAML field.
+
+Hook-bearing harnesses cannot be exported as behaviorally equivalent code: export reports
+unsupported lifecycle-hook behavior instead of silently dropping it.
 
 ## Skills
 
@@ -431,9 +555,9 @@ skills:
 `username` is optional and defaults to `oauth2` in the service. Deploy provisions
 the project credential and supplies its ARN to the Harness.
 
-Use `credentialName` for project deployments. Although the CLI authoring schema
-also accepts `auth.credentialArn`, the current CDK skill loader requires a project
-credential name and does not resolve that alternative.
+Alternatively, use `auth.credentialArn` for an existing API-key credential provider.
+Specify exactly one of `credentialName` or `credentialArn`. Construct-managed roles receive
+credential access for the resolved provider; imported-role owners must grant it themselves.
 
 ### S3 Skills
 
@@ -560,6 +684,134 @@ configuration and from session lifetime.
 See [Harness limits](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/harness-operations.html#harness-limits)
 for service defaults and quotas.
 
+## Per-Invocation Overrides and Inline Functions
+
+Resource defaults in YAML take effect after deployment. The following flags instead affect
+only one invocation, without rewriting YAML or updating the harness. They work with both
+`agentcore harness invoke --id <id>` and `agentcore invoke --harness <name-or-id>`:
+
+```sh
+agentcore invoke --harness assistant --prompt 'Summarize this report briefly.' \
+  --model '{"bedrockModelConfig":{"modelId":"us.anthropic.claude-haiku-4-5-20251001-v1:0","maxTokens":256}}' \
+  --system-prompt 'Reply in one paragraph.' \
+  --tools '[]' --skills '[]' --allowed-tools-json '[]' \
+  --max-iterations 3 --max-tokens 256 --timeout-seconds 60 \
+  --actor-id customer-42 --user-id signed-in-user-7 \
+  --trace-parent 00-0123456789abcdef0123456789abcdef-0123456789abcdef-01 \
+  --trace-state vendor=value --baggage team=support --json
+```
+
+Choose a model enabled in your account and Region. `--trace-id` additionally accepts an
+X-Ray trace header; the other trace flags use the same names as Runtime invocation.
+`--actor-id` scopes Memory operations and is independent of the Runtime end-user identity
+`--user-id`. Do not put secrets or sensitive customer data in trace baggage.
+
+Omission retains the service's configured defaults. Explicit empty JSON arrays are sent,
+not treated as omission. `--allowed-tools` remains a repeatable string option;
+`--allowed-tools-json '[]'` unambiguously sends an empty allowlist and is mutually exclusive
+with it. `--system-prompt` is always literal text, even when it looks like JSON. Use the
+mutually exclusive `--system-prompt-blocks '[{"text":"..."}]'` for the API content-block
+list. JSON options accept inline JSON or `file://path`, not stdin. This leaves stdin
+available for `--bearer-token -`. Prefer file/stdin bearer-token input to avoid shell history
+and process-list exposure; the existing sensitive flag and CUSTOM_JWT behavior are unchanged.
+
+Omit both `--prompt` and `--messages` to open the existing interactive chat. Supplying new
+one-shot override flags without either input produces an error rather than silently
+launching a chat that ignores them. These flags do not add fields to the create/update wizards.
+
+### Inline-function continuation
+
+Define a tool in `tools.json`:
+
+```json
+[
+  {
+    "type": "inline_function",
+    "name": "lookup",
+    "config": {
+      "inlineFunction": {
+        "description": "Look up an order status",
+        "inputSchema": {
+          "type": "object",
+          "properties": { "orderId": { "type": "string" } },
+          "required": ["orderId"]
+        }
+      }
+    }
+  }
+]
+```
+
+Request a call and save the **completed** output:
+
+```sh
+agentcore harness invoke --id "$HARNESS_ID" --prompt 'Use lookup for order 42.' \
+  --tools file://tools.json --allowed-tools '@lookup' --json > handoff.json
+```
+
+Wait for stream closure and inspect the final top-level `stopReason`. Act only on a valid
+`tool_use` handoff, not merely a streamed tool request: a later hook may deny execution.
+Validate the requested tool name and arguments in your application; the CLI never runs it
+locally. Obtain `sessionId` and the matching `toolUseId` from the result's tool transcript
+item, perform the approved external action, then write `result.json`:
+
+```json
+[
+  {
+    "role": "user",
+    "content": [
+      {
+        "toolResult": {
+          "toolUseId": "REPLACE_WITH_TOOL_USE_ID",
+          "status": "success",
+          "content": [{ "text": "Order 42 has shipped. Verified by the order system." }]
+        }
+      }
+    ]
+  }
+]
+```
+
+Continue without a fabricated text prompt:
+
+```sh
+agentcore harness invoke --id "$HARNESS_ID" --session-id "$SESSION_ID" \
+  --messages file://result.json --tools file://tools.json --allowed-tools '@lookup' --json
+```
+
+`--messages` and `--prompt` are mutually exclusive. Messages and their content blocks retain
+order and structured JSON; status can be `success` or `error`. JSON result blocks use
+`{"json":{"status":"shipped"}}`; the CLI preserves them without coercion. Live testing
+currently encounters a service/runtime `content_type=<json_> | unsupported type` error for
+JSON callbacks (also reproduced without the CLI); see the [verification report](harness-feature-parity.md).
+Use a text result when appropriate rather than retrying a consumed pending result.
+The API's binary
+`reasoningContent.redactedContent` uses canonical padded base64 in CLI JSON and is decoded
+to SDK bytes. Invocation tool overrides may need to be resubmitted on continuation.
+Invocation hooks run again; the pending inline call's before-tool hook is not repeated,
+and its after-tool hook receives the client-supplied result. That event does not attest
+that the client actually performed an external action.
+
+### Hook events and connection lifetime
+
+JSON output adds `hookEvents` only when events occur. Each entry retains `hookEventId`,
+`name`, `type`, and any service-supplied `decision` and `reason`. Repeated names are not
+deduplicated. The final stop reason, including `hook_stopped`, remains intact. Events after
+`messageStop`, or on error paths without one, are collected through stream closure.
+If the SDK throws while iterating the stream, output preserves the events already received,
+adds an `error` object and error transcript item, and the command exits nonzero. An error
+response is not a valid inline handoff, regardless of an earlier stop reason.
+Notification events confirm scheduled dispatch, **not** receipt by SNS/EventBridge consumers.
+
+Harness invocation uses a 1,000-second socket idle timeout for both IAM and CUSTOM_JWT,
+leaving margin for a synchronous Lambda hook configured for the 900-second maximum. This
+also overrides the SDK's opt-in 900-second default (`AWS_ENABLE_DEFAULT_SOCKET_TIMEOUT_2026`)
+without changing ordinary Runtime clients. Network intermediaries can still time out idle
+connections. Configure operating-system TCP keepalive
+below the intermediary's idle limit when needed; merely enabling keepalive is not enough.
+`--timeout-seconds` limits the service agent loop, not an independently enforced local CLI
+wall-clock deadline. See the [hook guide](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/harness-lifecycle-hooks.html).
+
 ## Environment and Containers
 
 ### Environment Variables
@@ -576,7 +828,13 @@ environmentVariables:
 These values are stored as plaintext configuration. Do not put API keys or
 tokens here. Project deployment accepts at most 50 variables, with keys from
 1 to 100 characters matching `[a-zA-Z_][a-zA-Z0-9_]*`. CDK enforces the
-CloudFormation value limit of 2048 characters.
+Harness CloudFormation value limit of 5000 characters. The previous shared deployment validator
+limited these values to 2048; the Harness-specific limit now matches its schema.
+There is also a **4,000-character aggregate Runtime environment limit**, counting keys,
+values, and managed settings such as container URI, memory, and mount paths. A single
+5,000-character value therefore cannot fit despite the per-field schema limit. Leave
+headroom for managed settings; the service reports the computed total when it rejects a
+configuration.
 
 ### Custom Containers
 
@@ -655,6 +913,14 @@ The discovery URL must use HTTPS and end in
 Private identity-provider endpoints can also use `privateEndpoint` and
 `privateEndpointOverrides`. See the
 [authorizer schema](../src/projectSchemas/auth.ts) for those advanced structures.
+The schema and typed CloudFormation mapping accept `advertisedScopeMapping`, which maps validated
+`allowedScopes` values to advertised OAuth scopes. **Live deployment is currently blocked:** the
+backing Runtime service in the tested account/Region rejects this field as unsupported. Do not
+configure it until that service support is available; synthesis is not evidence of runtime support.
+The CLI does not silently drop the mapping. Ordinary JWT audience/client/scope validation works.
+The Harness CloudFormation resource does not publish `certificateConfigurations` or
+`allowedWorkloadConfiguration`, so they are not deployable YAML capabilities. A field in
+a shared Runtime/Gateway API type does not imply Harness supports its use.
 Remove `authorizerConfiguration` when using `AWS_IAM`.
 
 Caller authentication is separate from the credentials the Harness uses to call
@@ -671,7 +937,7 @@ executionRoleArn: arn:aws:iam::123456789012:role/MyHarnessRole
 ```
 
 CDK cannot modify a supplied role. Add the required model, tool, skill-source,
-and storage permissions to that role yourself. Loading a skill or adding a tool
+storage, and lifecycle-hook permissions to that role yourself. Loading a skill or adding a tool
 does not bypass IAM permissions or network restrictions.
 
 ## Connections
@@ -726,8 +992,8 @@ connections:
 
 Connection `grantType` accepts `CLIENT_CREDENTIALS`, `AUTHORIZATION_CODE`, or
 `TOKEN_EXCHANGE`, and `oauth` also takes a string map of `customParameters`.
-These are not the same values as a `agentcore_gateway` tool's `outboundAuth`,
-which takes `CLIENT_CREDENTIALS` or `USER_FEDERATION`. A tool entry makes a
+These native grant types also work in an `agentcore_gateway` tool's `outboundAuth`; tool
+configuration additionally retains the legacy `USER_FEDERATION` alias. A tool entry makes a
 Gateway's tools available to the model; a connection only grants access to an
 external resource. Declaring a connection does not add a tool.
 
@@ -787,7 +1053,10 @@ have exactly one directory under `/mnt`, such as `/mnt/shared`, and be unique
 across session storage, EFS, and S3 Files. Do not reuse a path with only a trailing
 slash added. These settings mount filesystems, not AgentCore conversation Memory.
 See [Runtime filesystem configuration](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-filesystem-configurations.html)
-for networking and access-point prerequisites.
+for networking and access-point prerequisites. The SDK's shared filesystem union also models
+`s3BucketMount` and `capacityProviderVolume`, but the Harness CloudFormation registry does
+not publish those members. Project deployment cannot support them without deployment drift;
+no custom-resource or out-of-band API workaround is used here.
 
 ## Tags
 

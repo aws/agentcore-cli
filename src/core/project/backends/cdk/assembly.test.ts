@@ -6,11 +6,15 @@ import { FsReadWriteJson } from "../../../../io";
 import { createSilentLogger } from "../../../../testing";
 import {
   assertPlatformVersions,
+  assertHarnessConfigurations,
+  assertExplicitHarnessHookRemoval,
   assertPrivateVpcs,
   countDeployableResources,
   runtimePlatformVersions,
   stackArtifactForTarget,
 } from "./assembly";
+
+import { HarnessYamlSchema } from "../../../../projectSchemas/harness";
 
 const temporaryDirectories: string[] = [];
 const json = new FsReadWriteJson({ logger: createSilentLogger() });
@@ -239,6 +243,279 @@ describe("assertPlatformVersions", () => {
       "Could not find runtime 'agent' in the synthesized stack 'AgentCore-App-default', so " +
         'deploy cannot check that it runs on "platformVersion": "V2".',
     );
+  });
+});
+
+describe("assertHarnessConfigurations", () => {
+  const arn = "arn:aws:lambda:us-west-2:123456789012:function:guard:alias";
+  const hook = {
+    beforeInvocation: {
+      name: "guard",
+      target: { lambda: { arn, timeoutSeconds: 900, failureMode: "deny" } },
+    },
+  };
+  const cfnHook = {
+    BeforeInvocation: {
+      Name: "guard",
+      Target: { Lambda: { Arn: arn, TimeoutSeconds: 900, FailureMode: "deny" } },
+    },
+  };
+  const spec = (fields: Record<string, unknown>) =>
+    HarnessYamlSchema.parse({
+      name: "my_agent",
+      model: { bedrockModelConfig: { modelId: "m" } },
+      ...fields,
+    });
+  async function writeHarness(properties: Record<string, unknown>, withOutput = true) {
+    const directory = await assembly({ Stack: stackArtifact("prod") });
+    await writeFile(
+      join(directory, TEMPLATE_FILE),
+      JSON.stringify({
+        Resources: { Agent: { Type: "AWS::BedrockAgentCore::Harness", Properties: properties } },
+        Outputs: withOutput
+          ? {
+              Id: {
+                Value: { "Fn::GetAtt": ["Agent", "HarnessId"] },
+                Export: { Name: "Stack-Harness-my-agent-Id" },
+              },
+            }
+          : {},
+      }),
+    );
+    return directory;
+  }
+  test("does not require an assembly for projects without new settings", async () => {
+    await assertHarnessConfigurations(json, "not-created", [spec({})]);
+  });
+  test.each([
+    { hooks: [hook], Hooks: [cfnHook] },
+    { hooks: [], Hooks: [] },
+  ])("checks configured and explicitly cleared hooks exactly", async ({ hooks, Hooks }) => {
+    const directory = await writeHarness({ Hooks });
+    await assertHarnessConfigurations(json, directory, [spec({ hooks })]);
+  });
+  test.each([
+    {},
+    { Hooks: [] },
+    { Hooks: [{ BeforeInvocation: { Name: "guard", Target: { Lambda: { Arn: arn } } } }] },
+    {
+      Hooks: [
+        {
+          BeforeInvocation: {
+            Name: "guard",
+            Target: {
+              Lambda: { Arn: arn.replace(":alias", ""), TimeoutSeconds: 900, FailureMode: "deny" },
+            },
+          },
+        },
+      ],
+    },
+  ])("rejects dropped, partial, or changed hooks: %j", async (properties) => {
+    const directory = await writeHarness(properties);
+    await expect(
+      assertHarnessConfigurations(json, directory, [spec({ hooks: [hook] })]),
+    ).rejects.toThrow(/Harness 'my_agent'.*Hooks.*exact value/);
+  });
+  test("rejects silent stripping of an explicit hook removal or missing harness exports", async () => {
+    for (const withOutput of [true, false]) {
+      const directory = await writeHarness({}, withOutput);
+      await expect(
+        assertHarnessConfigurations(json, directory, [spec({ hooks: [] })]),
+      ).rejects.toThrow(/@aws\/agentcore-cdk/);
+    }
+  });
+  test("checks project stacks without requiring unrelated user stacks to contain the harness", async () => {
+    const directory = await writeHarness({ Hooks: [cfnHook] });
+    await writeFile(
+      join(directory, "manifest.json"),
+      JSON.stringify({
+        artifacts: {
+          Stack: {
+            type: "aws:cloudformation:stack",
+            properties: {
+              templateFile: TEMPLATE_FILE,
+              tags: { "agentcore:project-name": "project" },
+            },
+          },
+          Monitoring: {
+            type: "aws:cloudformation:stack",
+            properties: { templateFile: "unrelated.template.json" },
+          },
+        },
+      }),
+    );
+    await assertHarnessConfigurations(json, directory, [spec({ hooks: [hook] })], "project");
+  });
+
+  test("fails closed when an old L3 drops the explicit no-tools allowlist", async () => {
+    const config = spec({ allowedTools: [] });
+    await assertHarnessConfigurations(json, await writeHarness({ AllowedTools: [] }), [config]);
+    await expect(
+      assertHarnessConfigurations(json, await writeHarness({}), [config]),
+    ).rejects.toThrow(/AllowedTools.*exact value/);
+    await expect(
+      assertHarnessConfigurations(json, await writeHarness({ AllowedTools: ["*"] }), [config]),
+    ).rejects.toThrow(/AllowedTools.*exact value/);
+  });
+
+  test("checks explicit memory namespace maps without capitalizing namespace keys", async () => {
+    const cases: Record<string, { topK?: number; strategyId?: string }>[] = [
+      {},
+      { "user/{actorId}/facts": { topK: 2, strategyId: "strategy" } },
+    ];
+    for (const retrievalConfig of cases) {
+      const config = spec({
+        memory: { agentCoreMemoryConfiguration: { arn: "arn:memory", retrievalConfig } },
+      });
+      const cfn = Object.fromEntries(
+        Object.entries(retrievalConfig).map(([namespace, value]) => [
+          namespace,
+          { TopK: value.topK, StrategyId: value.strategyId },
+        ]),
+      );
+      await assertHarnessConfigurations(
+        json,
+        await writeHarness({ Memory: { AgentCoreMemoryConfiguration: { RetrievalConfig: cfn } } }),
+        [config],
+      );
+      await expect(
+        assertHarnessConfigurations(json, await writeHarness({}), [config]),
+      ).rejects.toThrow(/Memory.AgentCoreMemoryConfiguration.RetrievalConfig/);
+    }
+  });
+
+  test("rejects an old L3 dropping Gateway OAuth callback URLs", async () => {
+    const config = spec({
+      tools: [
+        {
+          name: "gateway",
+          type: "agentcore_gateway",
+          config: {
+            agentCoreGateway: {
+              gatewayArn: "arn:gateway",
+              outboundAuth: {
+                oauth: {
+                  providerArn: "arn:provider",
+                  scopes: [],
+                  grantType: "TOKEN_EXCHANGE",
+                  defaultReturnUrl: "https://app.example/callback",
+                },
+              },
+            },
+          },
+        },
+      ],
+    });
+    const oauth = { GrantType: "TOKEN_EXCHANGE", DefaultReturnUrl: "https://app.example/callback" };
+    const properties = (value: object) => ({
+      Tools: [
+        { Name: "gateway", Config: { AgentCoreGateway: { OutboundAuth: { Oauth: value } } } },
+      ],
+    });
+    await assertHarnessConfigurations(json, await writeHarness(properties(oauth)), [config]);
+    await expect(
+      assertHarnessConfigurations(
+        json,
+        await writeHarness(properties({ GrantType: "TOKEN_EXCHANGE" })),
+        [config],
+      ),
+    ).rejects.toThrow(/DefaultReturnUrl/);
+  });
+
+  test("checks newer nested settings without changing user JSON/map keys", async () => {
+    const config = spec({
+      model: {
+        openAiModelConfig: {
+          modelId: "m",
+          apiKeyArn: "arn:key",
+          apiBase: "https://model",
+          additionalParams: { lower_key: true },
+        },
+      },
+      tools: [
+        {
+          type: "remote_mcp",
+          name: "mcp",
+          config: {
+            remoteMcp: { url: "https://mcp", outboundAuth: { awsIam: { service: "execute-api" } } },
+          },
+        },
+      ],
+      authorizerConfiguration: {
+        customJWTAuthorizer: {
+          discoveryUrl: "https://idp/.well-known/openid-configuration",
+          allowedScopes: ["read"],
+          advertisedScopeMapping: { read: "api/read" },
+        },
+      },
+    });
+    const properties = {
+      Model: {
+        OpenAiModelConfig: { ApiBase: "https://model", AdditionalParams: { lower_key: true } },
+      },
+      Tools: [
+        {
+          Name: "mcp",
+          Config: { RemoteMcp: { OutboundAuth: { AwsIam: { Service: "execute-api" } } } },
+        },
+      ],
+      AuthorizerConfiguration: {
+        CustomJWTAuthorizer: { AdvertisedScopeMapping: { read: "api/read" } },
+      },
+    };
+    await assertHarnessConfigurations(json, await writeHarness(properties), [config]);
+    await expect(
+      assertHarnessConfigurations(json, await writeHarness({ ...properties, Tools: [] }), [config]),
+    ).rejects.toThrow(/Tools.mcp.Config.RemoteMcp.OutboundAuth/);
+  });
+});
+
+describe("explicit Harness hook removal", () => {
+  const artifact = { id: "Stack", stackName: "Stack", templateFile: TEMPLATE_FILE };
+  const previous = {
+    Resources: {
+      Agent: {
+        Type: "AWS::BedrockAgentCore::Harness",
+        Properties: {
+          HarnessName: "hooked",
+          Hooks: [
+            {
+              BeforeInvocation: {
+                Name: "guard",
+                Target: { Lambda: { Arn: "arn:aws:lambda:us-west-2:123456789012:function:guard" } },
+              },
+            },
+          ],
+        },
+      },
+    },
+  };
+  test("refuses omission before grants are removed from a still-hooked Harness", async () => {
+    const directory = await assembly({ Stack: stackArtifact("prod") });
+    await writeTemplate(directory, {
+      Agent: { Type: "AWS::BedrockAgentCore::Harness", Properties: {} },
+    });
+    await expect(
+      assertExplicitHarnessHookRemoval(json, directory, artifact, previous),
+    ).rejects.toThrow(/Harness 'hooked'.*hooks: \[\]/);
+  });
+  test.each([{ Hooks: [] }, { Hooks: [{ BeforeInvocation: { Name: "replacement" } }] }])(
+    "allows an explicit list: %j",
+    async ({ Hooks }) => {
+      const directory = await assembly({ Stack: stackArtifact("prod") });
+      await writeTemplate(directory, {
+        Agent: { Type: "AWS::BedrockAgentCore::Harness", Properties: { Hooks } },
+      });
+      await assertExplicitHarnessHookRemoval(json, directory, artifact, previous);
+    },
+  );
+  test("allows deleting the whole resource and leaving old projects without hooks alone", async () => {
+    const directory = await assembly({ Stack: stackArtifact("prod") });
+    await writeTemplate(directory, {});
+    await assertExplicitHarnessHookRemoval(json, directory, artifact, previous);
+    await assertExplicitHarnessHookRemoval(json, "not-created", artifact, {
+      Resources: { Agent: { Type: "AWS::BedrockAgentCore::Harness", Properties: { Hooks: [] } } },
+    });
   });
 });
 

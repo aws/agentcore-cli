@@ -1,8 +1,11 @@
 import { existsSync } from "node:fs";
+import { isDeepStrictEqual } from "node:util";
+import { isHarnessMemoryRetrievalMap, type HarnessSpec } from "../../../../projectSchemas/harness";
 import { join } from "node:path";
 import { z } from "zod";
 import { ProjectStateError } from "../../../../errors/errors";
 import type { ReadWriteJson } from "../../../../io";
+import type { DeployedTemplate } from "./localContainers";
 
 const TARGET_TAG = "agentcore:target-name";
 const STACK_ARTIFACT = "aws:cloudformation:stack";
@@ -229,6 +232,198 @@ export async function assertPlatformVersions(
     ];
   });
   if (problems.length > 0) throw new ProjectStateError(problems.join("\n"));
+}
+
+/**
+ * Older L3 schemas strip unknown settings, and an old L1 also drops unknown typed props.
+ * Compare the configured values, including [] and every Lambda option, with the actual
+ * assembly. A feature/version probe alone cannot catch a partially implemented mapping.
+ */
+export async function assertHarnessConfigurations(
+  json: ReadWriteJson,
+  assemblyDirectory: string,
+  harnesses: readonly HarnessSpec[],
+  projectName?: string,
+): Promise<void> {
+  const checks = harnesses.flatMap((harness) => {
+    const properties: { path: string[]; value: unknown }[] = [];
+    if (harness.hooks !== undefined) {
+      properties.push({ path: ["Hooks"], value: cloudFormationKeys(harness.hooks) });
+    }
+    if (harness.allowedTools?.length === 0) {
+      properties.push({ path: ["AllowedTools"], value: [] });
+    }
+    const memory = harness.memory;
+    if (
+      memory?.mode === "existing" &&
+      memory.retrievalConfig !== undefined &&
+      isHarnessMemoryRetrievalMap(memory.retrievalConfig)
+    ) {
+      properties.push({
+        path: ["Memory", "AgentCoreMemoryConfiguration", "RetrievalConfig"],
+        value: Object.fromEntries(
+          Object.entries(memory.retrievalConfig).map(([namespace, settings]) => [
+            namespace,
+            cloudFormationKeys(settings),
+          ]),
+        ),
+      });
+    }
+    const modelKey = {
+      bedrock: "BedrockModelConfig",
+      open_ai: "OpenAiModelConfig",
+      gemini: "GeminiModelConfig",
+      lite_llm: "LiteLlmModelConfig",
+    }[harness.model.provider];
+    if (harness.model.additionalParams !== undefined) {
+      properties.push({
+        path: ["Model", modelKey, "AdditionalParams"],
+        value: harness.model.additionalParams,
+      });
+    }
+    if (harness.model.provider === "open_ai" && harness.model.apiBase !== undefined) {
+      properties.push({ path: ["Model", modelKey, "ApiBase"], value: harness.model.apiBase });
+    }
+    const mapping = harness.authorizerConfiguration?.customJwtAuthorizer?.advertisedScopeMapping;
+    if (mapping !== undefined) {
+      properties.push({
+        path: ["AuthorizerConfiguration", "CustomJWTAuthorizer", "AdvertisedScopeMapping"],
+        value: mapping,
+      });
+    }
+    for (const tool of harness.tools) {
+      const auth =
+        tool.config && "agentCoreGateway" in tool.config
+          ? tool.config.agentCoreGateway.outboundAuth
+          : undefined;
+      if (auth && "oauth" in auth) {
+        const base = ["Tools", tool.name, "Config", "AgentCoreGateway", "OutboundAuth", "Oauth"];
+        if (auth.oauth.defaultReturnUrl !== undefined)
+          properties.push({
+            path: [...base, "DefaultReturnUrl"],
+            value: auth.oauth.defaultReturnUrl,
+          });
+        if (
+          auth.oauth.grantType === "TOKEN_EXCHANGE" ||
+          auth.oauth.grantType === "AUTHORIZATION_CODE"
+        )
+          properties.push({ path: [...base, "GrantType"], value: auth.oauth.grantType });
+      }
+      if (
+        tool.config &&
+        "remoteMcp" in tool.config &&
+        tool.config.remoteMcp.outboundAuth !== undefined
+      ) {
+        properties.push({
+          path: ["Tools", tool.name, "Config", "RemoteMcp", "OutboundAuth"],
+          value: cloudFormationKeys(tool.config.remoteMcp.outboundAuth),
+        });
+      }
+    }
+    return properties.length ? [{ name: harness.name, properties }] : [];
+  });
+  if (checks.length === 0) return;
+  const manifest = await json.read(
+    join(assemblyDirectory, "manifest.json"),
+    AssemblyManifestSchema,
+  );
+  const stacks = Object.entries(manifest.artifacts).filter(
+    ([, artifact]) =>
+      artifact.type === STACK_ARTIFACT &&
+      (projectName === undefined ||
+        artifact.properties?.tags?.["agentcore:project-name"] === projectName),
+  );
+  if (stacks.length === 0)
+    throw new ProjectStateError(
+      "Cannot verify harness configuration: the synthesized assembly has no stacks.",
+    );
+  for (const [id, artifact] of stacks) {
+    const stackName = artifact.properties?.stackName ?? id;
+    const template = await readStackTemplate(json, assemblyDirectory, {
+      id,
+      stackName,
+      templateFile: artifact.properties?.templateFile,
+    });
+    for (const { name, properties } of checks) {
+      const exportName = [stackName, "Harness", name, "Id"]
+        .map((part) => part.replace(/_/g, "-").replace(/[^a-zA-Z0-9:-]/g, ""))
+        .join("-");
+      const output = Object.values(template.Outputs)
+        .map((value) => GetAttOutputSchema.safeParse(value).data)
+        .find((value) => value?.Export.Name === exportName);
+      const logicalId = output?.Value["Fn::GetAtt"][0];
+      const resource = logicalId === undefined ? undefined : template.Resources[logicalId];
+      for (const { path, value } of properties) {
+        const actual = path.reduce<unknown>((current, key) => {
+          if (Array.isArray(current))
+            return current.find(
+              (item: unknown) =>
+                typeof item === "object" && item !== null && "Name" in item && item.Name === key,
+            );
+          return typeof current === "object" && current !== null
+            ? (current as Record<string, unknown>)[key]
+            : undefined;
+        }, resource?.Properties);
+        if (
+          resource?.Type !== "AWS::BedrockAgentCore::Harness" ||
+          !isDeepStrictEqual(actual, value)
+        ) {
+          throw new ProjectStateError(
+            `Harness '${name}' configures ${path.join(".")}, but stack '${stackName}' does not synthesize that exact value. ` +
+              "The @aws/agentcore-cdk or aws-cdk-lib installed in agentcore/cdk does not support this configuration. " +
+              "Install an @aws/agentcore-cdk release with Harness lifecycle-hook/nested configuration support and aws-cdk-lib >=2.278.0, then rebuild or redeploy. " +
+              "When CLI dependency management is enabled, update the CLI to one vending that release.",
+          );
+        }
+      }
+    }
+  }
+}
+
+/**
+ * The live Harness provider retains hooks when CloudFormation removes the property,
+ * while IAM grants are removed normally. Require an explicit [] to avoid deploying
+ * a harness whose retained hooks can no longer invoke their targets.
+ */
+export async function assertExplicitHarnessHookRemoval(
+  json: ReadWriteJson,
+  assemblyDirectory: string,
+  artifact: StackArtifact,
+  deployed: DeployedTemplate,
+): Promise<void> {
+  const configured = Object.entries(deployed.Resources ?? {}).filter(
+    ([, resource]) =>
+      resource.Type === "AWS::BedrockAgentCore::Harness" &&
+      Array.isArray(resource.Properties?.Hooks) &&
+      resource.Properties.Hooks.length > 0,
+  );
+  if (configured.length === 0) return;
+  const next = await readStackTemplate(json, assemblyDirectory, artifact);
+  for (const [id, previous] of configured) {
+    const resource = next.Resources[id];
+    // Deleting the whole Harness is not a configuration update.
+    if (resource?.Type !== "AWS::BedrockAgentCore::Harness") continue;
+    const properties = z.record(z.string(), z.unknown()).safeParse(resource.Properties).data;
+    if (properties?.Hooks !== undefined) continue;
+    const name =
+      typeof previous.Properties?.HarnessName === "string" ? previous.Properties.HarnessName : id;
+    throw new ProjectStateError(
+      `Harness '${name}' previously configured lifecycle hooks. The current Harness CloudFormation ` +
+        "provider retains hooks when their property is omitted. Set hooks: [] in harness.yaml and " +
+        "redeploy to remove them before omitting the field; otherwise the hooks can outlive their IAM grants.",
+    );
+  }
+}
+
+/** Only service-shaped hooks and outbound-auth records, never user JSON documents or maps. */
+function cloudFormationKeys(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(cloudFormationKeys);
+  if (typeof value !== "object" || value === null) return value;
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([, field]) => field !== undefined)
+      .map(([key, field]) => [key[0]!.toUpperCase() + key.slice(1), cloudFormationKeys(field)]),
+  );
 }
 
 async function readStackTemplate(

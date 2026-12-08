@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import type { HarnessSpec } from "../../../projectSchemas/harness";
 import { join } from "node:path";
 import {
   GetTemplateCommand,
@@ -83,6 +84,8 @@ import {
 } from "./cdk/credentials";
 import {
   assertPlatformVersions,
+  assertHarnessConfigurations,
+  assertExplicitHarnessHookRemoval,
   runtimePlatformVersions,
   assertPrivateVpcs,
   countDeployableResources,
@@ -385,6 +388,7 @@ export class CdkBackend implements ProjectBackend {
     explainUndeployedCredentials: boolean,
     builds: WorkloadBuilds,
     boxNetworks: BuildBackendInput["boxNetworks"],
+    harnessSpecs: readonly HarnessSpec[],
   ): AsyncGenerator<ProjectEvent, void> {
     for (const message of boxOtelWarnings(project.spec, boxNetworks)) {
       yield { type: "warning", message };
@@ -422,6 +426,12 @@ export class CdkBackend implements ProjectBackend {
       }
       throw error;
     }
+    await assertHarnessConfigurations(
+      this.json,
+      this.assemblyDirectory(project),
+      harnessSpecs,
+      project.spec.name,
+    );
   }
 
   public async *build(
@@ -429,7 +439,7 @@ export class CdkBackend implements ProjectBackend {
     input: BuildProjectInput & BuildBackendInput,
   ): AsyncGenerator<ProjectEvent, void> {
     yield* this.ensureCdkDependencies(project, input);
-    const { builds, local } = resolveWorkloads(project);
+    const { builds, local, harnessSpecs } = resolveWorkloads(project);
     // An older CDK package would silently drop settings it does not know.
     await this.assertCdkFeatures(
       this.cdkDirectory(project),
@@ -439,7 +449,7 @@ export class CdkBackend implements ProjectBackend {
         dependenciesManaged: !input.disableDependencyManagement,
       },
     );
-    yield* this.synthesize(project, true, builds, input.boxNetworks);
+    yield* this.synthesize(project, true, builds, input.boxNetworks, harnessSpecs);
     yield* this.buildLocalImages(project, builds, local);
   }
 
@@ -516,9 +526,14 @@ export class CdkBackend implements ProjectBackend {
       ...input,
       lenient: declaresNothingDeployable(project),
     });
-    const { builds, local } = input.workloadBuilds
-      ? { builds: input.workloadBuilds, local: input.localWorkloads ?? new Map() }
-      : resolveWorkloads(project);
+    const { builds, local, harnessSpecs } =
+      input.workloadBuilds && input.harnessSpecs
+        ? {
+            builds: input.workloadBuilds,
+            local: input.localWorkloads ?? new Map(),
+            harnessSpecs: input.harnessSpecs,
+          }
+        : resolveWorkloads(project);
     const state = await readDeployedState(this.json, project.rootPath);
     const deployedState = state.targets[target.name];
     // CDK builds and publishes ContainerLocal images with CDK_DOCKER and the
@@ -603,7 +618,7 @@ export class CdkBackend implements ProjectBackend {
     });
 
     // The CDK features were checked before provisioning, above.
-    yield* this.synthesize(project, false, builds, input.boxNetworks);
+    yield* this.synthesize(project, false, builds, input.boxNetworks, harnessSpecs);
     const assemblyDirectory = this.assemblyDirectory(project);
     const artifact = await stackArtifactForTarget(this.json, assemblyDirectory, target.name);
     // Checked against the stack this deploy is about to update, before teardown
@@ -615,7 +630,7 @@ export class CdkBackend implements ProjectBackend {
         target,
         credentials,
         builds,
-        artifact.stackName,
+        artifact,
       );
       if (warning) yield { type: "warning", message: warning };
     }
@@ -1156,8 +1171,9 @@ export class CdkBackend implements ProjectBackend {
     target: AwsDeploymentTarget,
     credentials: CdkCredentialProvider,
     builds: WorkloadBuilds,
-    stackName: string,
+    artifact: StackArtifact,
   ): Promise<string | undefined> {
+    const stackName = artifact.stackName;
     let template: string | undefined;
     let deployedStackName = stackName;
     try {
@@ -1182,7 +1198,12 @@ export class CdkBackend implements ProjectBackend {
           cause: error,
         });
       }
-      return `${message} Skipping the check because no workload uses ContainerLocal.`;
+      return (
+        `${message} Skipping the check because no workload uses ContainerLocal.` +
+        (project.spec.harnesses.length > 0
+          ? " Hook-removal checks are also unavailable; use explicit hooks: [] to remove hooks, not omission."
+          : "")
+      );
     }
     if (!template) {
       throw new ProjectStateError(
@@ -1190,6 +1211,12 @@ export class CdkBackend implements ProjectBackend {
       );
     }
     const deployed = parseYaml(template) as DeployedTemplate;
+    await assertExplicitHarnessHookRemoval(
+      this.json,
+      this.assemblyDirectory(project),
+      artifact,
+      deployed,
+    );
     const containerUris = Object.fromEntries(
       project.spec.runtimes.flatMap(({ name, containerUri }) =>
         containerUri ? [[`runtime/${name}`, containerUri]] : [],

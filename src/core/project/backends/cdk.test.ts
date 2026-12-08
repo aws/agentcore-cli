@@ -171,7 +171,10 @@ async function writeAssembly(
                 dependencies: [`${stack.id}.assets`],
                 properties: {
                   templateFile: stack.templateFile,
-                  tags: { "agentcore:target-name": stack.target },
+                  tags: {
+                    "agentcore:target-name": stack.target,
+                    "agentcore:project-name": project.spec.name,
+                  },
                   ...(options.stackName && { stackName: options.stackName }),
                 },
               },
@@ -385,7 +388,7 @@ function harness(options: HarnessOptions = {}) {
   };
 }
 
-async function collect(generator: AsyncGenerator<ProjectEvent, void>): Promise<ProjectEvent[]> {
+async function collect(generator: AsyncGenerator<ProjectEvent, unknown>): Promise<ProjectEvent[]> {
   const events: ProjectEvent[] = [];
   for await (const event of generator) events.push(event);
   return events;
@@ -1344,7 +1347,7 @@ describe("CdkBackend.deploy", () => {
       await collectDeploy(
         h.backend.deploy(
           p,
-          deployInput({ workloadBuilds: { "harness/helper": "ContainerLocal" } }),
+          deployInput({ workloadBuilds: { "harness/helper": "ContainerLocal" }, harnessSpecs: [] }),
         ),
       );
       expect(
@@ -1359,6 +1362,68 @@ describe("CdkBackend.deploy", () => {
       reads.mockRestore();
     }
   });
+  test.each(["build", "deploy"] as const)(
+    "%s refuses an assembly that drops explicitly configured or cleared hooks before calling Toolkit",
+    async (operation) => {
+      for (const hooks of [
+        "[]",
+        "[{beforeInvocation: {name: guard, target: {lambda: {arn: 'arn:aws:lambda:us-west-2:123456789012:function:guard:live'}}}}]",
+      ]) {
+        const p = await project();
+        p.spec.harnesses.push({ name: "helper", path: "app/helper" });
+        await mkdir(join(p.rootPath, "app", "helper"), { recursive: true });
+        await writeFile(
+          join(p.rootPath, "app", "helper", "harness.yaml"),
+          "name: helper\nmodel: {bedrockModelConfig: {modelId: test-model}}\nhooks: " +
+            hooks +
+            "\n",
+        );
+        await writeAssembly(p, [TARGET.name]);
+        const h = harness();
+        await expect(
+          operation === "build"
+            ? collect(h.backend.build(p, NO_BOX_NETWORKS))
+            : collectDeploy(h.backend.deploy(p, deployInput())),
+        ).rejects.toThrow(
+          /Harness 'helper' configures Hooks.*does not synthesize that exact value/,
+        );
+        expect(h.runs).toHaveLength(0);
+      }
+    },
+  );
+
+  test("refuses omitting deployed hooks before Toolkit can remove their IAM grants", async () => {
+    const p = await project();
+    p.spec.harnesses.push({ name: "helper", path: "app/helper" });
+    await mkdir(join(p.rootPath, "app/helper"), { recursive: true });
+    await writeFile(
+      join(p.rootPath, "app/helper/harness.yaml"),
+      "name: helper\nmodel: {bedrockModelConfig: {modelId: test-model}}\n",
+    );
+    const resource = {
+      Type: "AWS::BedrockAgentCore::Harness",
+      Properties: { HarnessName: "example_default_helper" },
+    };
+    await writeAssembly(p, [TARGET.name], { resources: { Agent: resource } });
+    const h = harness({
+      deployedTemplate: {
+        Resources: {
+          Agent: {
+            ...resource,
+            Properties: {
+              ...resource.Properties,
+              Hooks: [{ BeforeInvocation: { Name: "guard" } }],
+            },
+          },
+        },
+      },
+    });
+    await expect(collectDeploy(h.backend.deploy(p, deployInput()))).rejects.toThrow(
+      "Set hooks: []",
+    );
+    expect(h.runs).toHaveLength(0);
+  });
+
   test("build reads each harness.yaml once for synthesis and image builds", async () => {
     const p = await project();
     p.spec.harnesses.push({ name: "helper", path: "app/helper" });
