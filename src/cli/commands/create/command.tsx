@@ -596,6 +596,32 @@ export const registerCreate = (program: Command) => {
     )
     .option('--container <uri-or-path>', 'Container image URI or Dockerfile path (harness) [non-interactive]');
 
+  createCmd.addHelpText(
+    'after',
+    `
+Examples
+  Interactive wizard (default when no flags are given):
+    $ agentcore create
+
+  Agent project, non-interactive:
+    $ agentcore create --name triage --framework Strands --language Python --model-provider Bedrock --memory none
+
+  Harness project, non-interactive:
+    $ agentcore create --name assistant
+
+  Preview without creating anything:
+    $ agentcore create --name triage --framework Strands --dry-run
+
+Creation paths (mutually exclusive)
+  Agent-path flags: --framework, --language, --build, --protocol, --type, --agent-id,
+    --agent-alias-id, --memory, --capacity-provider
+  Harness-only flags: --model-id, --api-key-arn, --api-base, --additional-params,
+    --max-iterations, --max-tokens, --timeout, --truncation-strategy, --container
+  Passing flags from both groups in one invocation is rejected. Run one group at a
+  time, or run with no flags for the interactive wizard.
+`
+  );
+
   createCmd.action(async (rawOptions: Record<string, unknown>) => {
     const options = rawOptions as Record<string, unknown> & {
       name?: string;
@@ -691,8 +717,10 @@ export const registerCreate = (program: Command) => {
 
       // Conflict detection: agent-path flags + harness-only flags
       if (isAgentPath(opts) && hasHarnessOnlyFlags(opts)) {
-        const error =
-          'Cannot mix agent-path flags (--framework, --language, etc.) with harness-only flags (--model-id, --max-iterations, etc.)';
+        const toFlag = (flag: string) => `--${flag.replace(/[A-Z]/g, c => '-' + c.toLowerCase())}`;
+        const agentFlags = AGENT_PATH_FLAGS.filter(flag => opts[flag] !== undefined).map(toFlag);
+        const harnessFlags = HARNESS_ONLY_FLAGS.filter(flag => opts[flag] !== undefined).map(toFlag);
+        const error = `Cannot mix agent-path flags (${agentFlags.join(', ')}) with harness-only flags (${harnessFlags.join(', ')}). These are separate creation paths; run 'agentcore create --help' for examples of each.`;
         if (opts.json) {
           console.log(JSON.stringify({ success: false, error }));
         } else {
