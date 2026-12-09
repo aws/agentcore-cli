@@ -442,6 +442,34 @@ describe('create command', () => {
     });
   });
 
+  describe('non-interactive flag conflicts', () => {
+    it('names the conflicting agent-path and harness-only flags', async () => {
+      const result = await runCLI(
+        ['create', '--name', 'Conflict1', '--framework', 'Strands', '--model-id', 'some-model', '--json'],
+        testDir
+      );
+
+      expect(result.exitCode).toBe(1);
+      const json = JSON.parse(result.stdout);
+      expect(json.success).toBe(false);
+      expect(json.error).toContain('--framework');
+      expect(json.error).toContain('--model-id');
+      expect(json.error).not.toContain('etc.');
+    });
+  });
+
+  describe('--help', () => {
+    it('shows examples and the mutually exclusive flag groups', async () => {
+      const result = await runCLI(['create', '--help'], testDir);
+
+      expect(result.exitCode).toBe(0);
+      expect(result.stdout).toContain('Examples');
+      expect(result.stdout).toContain('Agent-path flags');
+      expect(result.stdout).toContain('Harness-only flags');
+      expect(result.stdout).toContain('mutually exclusive');
+    });
+  });
+
   describe('--defaults', () => {
     // --defaults creates a harness project (the default), identical to passing no routing flags.
     // The harness path returns `harnessName` and writes app/<name>/harness.json.
