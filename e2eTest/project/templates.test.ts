@@ -1,5 +1,4 @@
 import { describe, expect, test } from "vitest";
-import spawn from "cross-spawn";
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { cp, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
@@ -25,8 +24,7 @@ type RuntimeTemplateTestCase = {
   skip?: boolean;
   /**
    * A Strands Box template: it runs its agent in a box on AgentCore Runtime, so the test checks the
-   * Runtime's logs for box starting it, and installs the AGENTCORE_E2E_BOX_CDK build to deploy it.
-   * `agentcore dev` runs box on the protocol's fixed ingress port (8080, 8000 or 9000), so the
+   * Runtime's logs for box starting it. `agentcore dev` runs box on the protocol's fixed ingress port (8080, 8000 or 9000), so the
    * concurrent Runtime tests skip it; the sequential dev tests below cover it.
    */
   box?: boolean;
@@ -82,14 +80,6 @@ const BOX_ON_PATH = spawnSync("box", ["--version"], { stdio: "ignore" }).status 
 const CONTAINER_TOOL_ON_PATH = ["docker", "podman", "finch"].some(
   (tool) => spawnSync(tool, ["--version"], { stdio: "ignore" }).status === 0,
 );
-/**
- * The opt-in for the Box tests that deploy: an `@aws/agentcore-cdk` version or `file:` tarball
- * that deploys Box projects, which the pinned release does not yet. It replaces the pin in each
- * Box project's agentcore/cdk/package.json, so with it unset (as in CI) those tests skip.
- */
-const BOX_CDK = process.env.AGENTCORE_E2E_BOX_CDK?.trim() || undefined;
-/** Whether the Box tests that deploy run. */
-const BOX_DEPLOYS = BOX_CDK !== undefined && BOX_ON_PATH;
 
 const RUNTIME_TEMPLATES: RuntimeTemplateTestCase[] = [
   {
@@ -114,7 +104,7 @@ const RUNTIME_TEMPLATES: RuntimeTemplateTestCase[] = [
     skip: process.env.CI === "true" && process.platform !== "linux",
   },
   // The box templates run their agent in Strands Box on AgentCore Runtime; the cases test create,
-  // deploy and invoke, not `agentcore dev`. They run only with the AGENTCORE_E2E_BOX_CDK opt-in.
+  // deploy and invoke, not `agentcore dev`. They run only with `box` on PATH.
   // The CodeZip box template on each other Python the CodeZip Runtime supports; it defaults to 3.14,
   // which the Box describe below covers, as it does the box container template.
   ...(["PYTHON_3_10", "PYTHON_3_11", "PYTHON_3_12", "PYTHON_3_13"] as const).map(
@@ -126,7 +116,7 @@ const RUNTIME_TEMPLATES: RuntimeTemplateTestCase[] = [
       skipDev: true,
       runtimeVersion,
       box: true,
-      skip: !BOX_DEPLOYS,
+      skip: !BOX_ON_PATH,
     }),
   ),
   {
@@ -297,7 +287,7 @@ describe(
           TIMEOUT_MS.PROJECT_REMOVE,
       },
       async (runtime) => {
-        const projectDir = await createTemplateProject(cli, runtime, { deploys: true });
+        const projectDir = await createTemplateProject(cli, runtime);
         let scenarioCompleted = false;
         try {
           if (!runtime.skipDev) {
@@ -386,9 +376,8 @@ const fullFlow = (t: RuntimeTemplateTestCase) => FULL_FLOW_TEMPLATES.has(t.templ
 // (box binds each profile name to the file that ran it), and build and deploy leave state that dev
 // must still run beside. Their dev steps wait for the other tests on their box ingress port
 // (withDevPort); every deploy runs concurrently. The container template skips dev without a
-// container tool. They need `box` on PATH and the AGENTCORE_E2E_BOX_CDK opt-in, a Box-capable
-// @aws/agentcore-cdk build. Run them with `bun run test:e2e -- --tagsFilter='box'`.
-describe.skipIf(!BOX_DEPLOYS)(
+// container tool. They need `box` on PATH. Run them with `bun run test:e2e -- --tagsFilter='box'`.
+describe.skipIf(!BOX_ON_PATH)(
   "build, deploy, invoke for Strands Box templates, with dev before and after for some",
   { tags: [TAGS.RUNTIME, TAGS.BOX] },
   () => {
@@ -410,7 +399,7 @@ describe.skipIf(!BOX_DEPLOYS)(
           TIMEOUT_MS.PROJECT_REMOVE,
       },
       async (runtime) => {
-        const projectDir = await createTemplateProject(cli, runtime, { deploys: true });
+        const projectDir = await createTemplateProject(cli, runtime);
         const withDev = fullFlow(runtime);
         let scenarioCompleted = false;
         try {
@@ -467,9 +456,8 @@ describe.skipIf(!BOX_DEPLOYS)(
   },
 );
 
-// `agentcore dev` for each Strands Box template that the tests above do not run dev for: every
-// template on a machine that cannot deploy Box projects (no AGENTCORE_E2E_BOX_CDK), and on one
-// that can, each template outside FULL_FLOW_TEMPLATES and each one the deploy tests leave out. Box
+// `agentcore dev` for each Strands Box template that the tests above do not run dev for: each
+// template outside FULL_FLOW_TEMPLATES and each one the deploy tests leave out. Box
 // runs the agent on the developer's machine. Box listens on the protocol's fixed ingress port, so
 // these tests run one at a time, and wait for the other dev steps on the same port. The container
 // template's dev builds and runs its image, so it needs a container tool, which the CI macOS
@@ -478,7 +466,7 @@ describe.skipIf(!BOX_DEPLOYS)(
 const DEV_ONLY_TEMPLATES = BOX_TEMPLATES.filter(
   (t) =>
     (CONTAINER_TOOL_ON_PATH || t.template !== "agent-python-strands-box-container") &&
-    !(BOX_DEPLOYS && DEPLOY_TEMPLATES.includes(t) && fullFlow(t)),
+    !(DEPLOY_TEMPLATES.includes(t) && fullFlow(t)),
 );
 describe.skipIf(!BOX_ON_PATH || DEV_ONLY_TEMPLATES.length === 0)(
   "create and dev for Strands Box templates",
@@ -491,7 +479,7 @@ describe.skipIf(!BOX_ON_PATH || DEV_ONLY_TEMPLATES.length === 0)(
       "$name",
       { timeout: TIMEOUT_MS.PROJECT_CREATE + TIMEOUT_MS.PROJECT_DEV + TIMEOUT_MS.PROJECT_INVOKE },
       async (runtime) => {
-        const projectDir = await createTemplateProject(cli, runtime, { deploys: false });
+        const projectDir = await createTemplateProject(cli, runtime);
         await devInBox(cli, runtime, projectDir);
       },
     );
@@ -549,7 +537,7 @@ describe.skipIf(!BOX_ON_PATH)(
       },
       async () => {
         const template = runtime;
-        const projectDir = await createTemplateProject(cli, template, { deploys: false });
+        const projectDir = await createTemplateProject(cli, template);
         await useEgressAgent(projectDir);
 
         const { response } = await invokeLocally(
@@ -566,8 +554,8 @@ describe.skipIf(!BOX_ON_PATH)(
 
 // The same egress check on AgentCore Runtime, where box sends the allowed host's calls through the
 // runtime's Box gateway, and the scenarios that need a public host. Each deploys its own project, so
-// they run concurrently. They need the AGENTCORE_E2E_BOX_CDK opt-in as well.
-describe.skipIf(!BOX_DEPLOYS)(
+// they run concurrently.
+describe.skipIf(!BOX_ON_PATH)(
   "egress on AgentCore Runtime for a Strands Box template",
   { tags: [TAGS.BOX_EGRESS] },
   () => {
@@ -587,7 +575,7 @@ describe.skipIf(!BOX_DEPLOYS)(
           TIMEOUT_MS.PROJECT_REMOVE,
       },
       async () => {
-        const projectDir = await createTemplateProject(cli, runtime, { deploys: true });
+        const projectDir = await createTemplateProject(cli, runtime);
         await useEgressAgent(projectDir);
         let scenarioCompleted = false;
         try {
@@ -637,7 +625,7 @@ describe.skipIf(!BOX_DEPLOYS)(
       "an egress route with an env:// key reaches its host with the key the Box gateway adds",
       { timeout: DEPLOY_TEST_TIMEOUT },
       async () => {
-        const projectDir = await createTemplateProject(cli, runtime, { deploys: true });
+        const projectDir = await createTemplateProject(cli, runtime);
         const key = `e2e${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
         const env = { E2E_ECHO_KEY: key };
         await writeFile(join(projectDir, "app", CREATED_RUNTIME_NAME, "main.py"), ECHO_AGENT);
@@ -689,7 +677,7 @@ describe.skipIf(!BOX_DEPLOYS)(
       "a gateway added with add gateway and add gateway-target lists its target's tools to the boxed agent",
       { timeout: DEPLOY_TEST_TIMEOUT },
       async () => {
-        const projectDir = await createTemplateProject(cli, runtime, { deploys: true });
+        const projectDir = await createTemplateProject(cli, runtime);
         for (const args of [
           ["add", "gateway", "--name", "tools", "--authorizer-type", "AWS_IAM", "--json"],
           [
@@ -730,9 +718,8 @@ describe.skipIf(!BOX_DEPLOYS)(
 // second runtime beside the first's Memory, a Memory added with `add memory`, a Code Interpreter
 // and a Browser connection, and Memory that recalls within a session and across sessions. Each
 // deploys its own project; they run concurrently. They reach only AWS hosts; the scenarios that
-// need a public host are in the box-egress suite above. They need the AGENTCORE_E2E_BOX_CDK
-// opt-in, as the flow tests do.
-describe.skipIf(!BOX_DEPLOYS)(
+// need a public host are in the box-egress suite above.
+describe.skipIf(!BOX_ON_PATH)(
   "Box project scenarios on AgentCore Runtime",
   { tags: [TAGS.BOX] },
   () => {
@@ -748,7 +735,7 @@ describe.skipIf(!BOX_DEPLOYS)(
       "a runtime added to a Box project with a Memory deploys and answers beside the first",
       { timeout: DEPLOY_TEST_TIMEOUT },
       async () => {
-        const projectDir = await createTemplateProject(cli, strands, { deploys: true });
+        const projectDir = await createTemplateProject(cli, strands);
         const added = parseResult(
           OperationSchema,
           await cli.run(
@@ -802,7 +789,7 @@ describe.skipIf(!BOX_DEPLOYS)(
       "a Memory added with add memory takes and returns an event of the boxed agent",
       { timeout: DEPLOY_TEST_TIMEOUT },
       async () => {
-        const projectDir = await createTemplateProject(cli, minimal, { deploys: true });
+        const projectDir = await createTemplateProject(cli, minimal);
         const added = parseResult(
           OperationSchema,
           await cli.run(["add", "memory", "--name", "notes", "--json"], projectDir),
@@ -830,7 +817,7 @@ describe.skipIf(!BOX_DEPLOYS)(
       "a Code Interpreter connection runs code for the boxed agent",
       { timeout: DEPLOY_TEST_TIMEOUT },
       async () => {
-        const projectDir = await createTemplateProject(cli, strands, { deploys: true });
+        const projectDir = await createTemplateProject(cli, strands);
         await addConnection(projectDir, "codeInterpreter");
         await writeFile(
           join(projectDir, "app", CREATED_RUNTIME_NAME, "main.py"),
@@ -857,7 +844,7 @@ describe.skipIf(!BOX_DEPLOYS)(
       "a Browser connection opens a browser that the boxed agent drives",
       { timeout: DEPLOY_TEST_TIMEOUT },
       async () => {
-        const projectDir = await createTemplateProject(cli, strands, { deploys: true });
+        const projectDir = await createTemplateProject(cli, strands);
         await addConnection(projectDir, "browser");
         await allowBrowserWebSocket(projectDir);
         await writeFile(join(projectDir, "app", CREATED_RUNTIME_NAME, "main.py"), BROWSER_AGENT);
@@ -880,7 +867,7 @@ describe.skipIf(!BOX_DEPLOYS)(
       "Memory recalls a fact within a session and from a new session",
       { timeout: DEPLOY_TEST_TIMEOUT + 10 * 60 * 1000 },
       async () => {
-        const projectDir = await createTemplateProject(cli, strands, { deploys: true });
+        const projectDir = await createTemplateProject(cli, strands);
         const color = `teal${Date.now().toString(36).slice(-4)}`;
         await deployed(cli, projectDir, async () => {
           const first = getSessionId("box-mem-a");
@@ -1476,15 +1463,10 @@ function randomSuffix(): string {
   return Array.from(randomBytes(6), (byte) => alphabet[byte % alphabet.length]).join("");
 }
 
-/**
- * Given a template test case, creates a project scaffolded from it and returns its path. A Box
- * project that `deploys` gets the AGENTCORE_E2E_BOX_CDK build; one that only runs `agentcore dev`
- * has no use for it.
- */
+/** Given a template test case, creates a project scaffolded from it and returns its path. */
 async function createTemplateProject(
   cli: CliRunner,
   runtime: RuntimeTemplateTestCase,
-  { deploys }: { deploys: boolean },
 ): Promise<string> {
   const parent = await mkdtemp(join(tmpdir(), "agentcore-e2e-"));
   // A random suffix keeps concurrent projects (and their stacks) apart, also two of one template
@@ -1505,34 +1487,7 @@ async function createTemplateProject(
     for (const entry of spec.runtimes) entry.runtimeVersion = runtime.runtimeVersion;
     await writeFile(specPath, `${JSON.stringify(spec, null, 2)}\n`);
   }
-  if (deploys && runtime.box && BOX_CDK) {
-    // The pinned @aws/agentcore-cdk cannot deploy a Box project yet; use the opted-in build.
-    const installed = await runCommand(
-      "npm",
-      ["install", "--no-audit", "--no-fund", `@aws/agentcore-cdk@${BOX_CDK}`],
-      join(created.project.path, "agentcore", "cdk"),
-    );
-    if (installed.exitCode !== 0) {
-      throw new Error(
-        `npm could not install @aws/agentcore-cdk@${BOX_CDK} (AGENTCORE_E2E_BOX_CDK).\n` +
-          `stdout: ${installed.stdout}\nstderr: ${installed.stderr}`,
-      );
-    }
-  }
   return created.project.path;
-}
-
-/** Given a command, its arguments and a working directory, runs it and captures its result. */
-function runCommand(executable: string, args: string[], cwd: string): Promise<RunResult> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(executable, args, { cwd, stdio: ["ignore", "pipe", "pipe"] });
-    let stdout = "";
-    let stderr = "";
-    child.stdout!.on("data", (chunk) => (stdout += chunk));
-    child.stderr!.on("data", (chunk) => (stderr += chunk));
-    child.on("error", reject);
-    child.on("close", (exitCode) => resolve({ stdout, stderr, exitCode: exitCode ?? -1 }));
-  });
 }
 
 /**
