@@ -33,7 +33,7 @@ If installation was successful, `node_modules/` is already populated with depend
 
 In a new terminal, you can invoke that server with:
 
-`agentcore invoke --dev "What can you do"`
+`agentcore dev "What can you do"`
 
 # Deployment
 
