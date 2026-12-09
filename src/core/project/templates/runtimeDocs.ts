@@ -162,6 +162,9 @@ export function buildDocsRuntimeSpec(input: RuntimeDocsConfig): ProjectRuntime {
     ...(infra.description && { description: infra.description }),
     ...(infra.executionRoleArn && { executionRoleArn: infra.executionRoleArn }),
     ...(infra.additionalPolicies?.length && { additionalPolicies: infra.additionalPolicies }),
+    ...(infra.workloadIdentityTemplateArn && {
+      workloadIdentityTemplateArn: infra.workloadIdentityTemplateArn,
+    }),
     ...(infra.envVars?.length && { envVars: infra.envVars }),
     ...(infra.networkMode && { networkMode: infra.networkMode }),
     ...(infra.networkConfig && { networkConfig: infra.networkConfig }),

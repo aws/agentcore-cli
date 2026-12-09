@@ -129,6 +129,9 @@ function buildRuntimeSpec(input: RuntimeResourceConfig): ProjectRuntime {
     ...(infra.description && { description: infra.description }),
     ...(infra.executionRoleArn && { executionRoleArn: infra.executionRoleArn }),
     ...(additionalPolicies.length > 0 && { additionalPolicies }),
+    ...(infra.workloadIdentityTemplateArn && {
+      workloadIdentityTemplateArn: infra.workloadIdentityTemplateArn,
+    }),
     ...(scaffoldRuntimeInput.framework === "bma" && {
       bedrockManagedAgents: true,
     }),

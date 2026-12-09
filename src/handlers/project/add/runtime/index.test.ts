@@ -461,6 +461,8 @@ describe("project add runtime", () => {
     "arn:aws:iam::123456789012:role/MyRole",
     "--additional-policies",
     "arn:aws:iam::123456789012:policy/MyPolicy",
+    "--workload-identity-template-arn",
+    "arn:aws:iam::123456789012:workload-identity-template/MyTemplate",
     "--network-mode",
     "VPC",
     "--network-config",
@@ -639,6 +641,8 @@ describe("project add runtime", () => {
       description: "Configured runtime",
       executionRoleArn: "arn:aws:iam::123456789012:role/MyRole",
       additionalPolicies: ["arn:aws:iam::123456789012:policy/MyPolicy"],
+      workloadIdentityTemplateArn:
+        "arn:aws:iam::123456789012:workload-identity-template/MyTemplate",
       networkMode: "VPC",
       networkConfig: {
         subnets: ["subnet-0123456789abcdef0"],
@@ -870,6 +874,30 @@ describe("project add runtime", () => {
       "--agent-alias-id requires --agent-id",
       ["--name", "my_agent", "--language", "python", "--agent-alias-id", "TSTALIASID"],
       "--agent-alias-id requires --agent-id",
+    ],
+    [
+      "a role ARN as --workload-identity-template-arn",
+      [
+        "--name",
+        "my_agent",
+        "--language",
+        "python",
+        "--workload-identity-template-arn",
+        "arn:aws:iam::123456789012:role/MyRole",
+      ],
+      "Must be an IAM workload identity template ARN",
+    ],
+    [
+      "a template owner that is neither an account nor an organization",
+      [
+        "--name",
+        "my_agent",
+        "--language",
+        "python",
+        "--workload-identity-template-arn",
+        "arn:aws:iam::ou-abcd-12345678:workload-identity-template/MyTemplate",
+      ],
+      "Must be an IAM workload identity template ARN",
     ],
     [
       "invalid JSON in --network-config",

@@ -199,6 +199,13 @@ export const createAddRuntimeHandler = (config: AddProjectResourceConfig) =>
         { group: ACCESS_AND_PERMISSIONS },
       ),
       flag(
+        "workload-identity-template-arn",
+        "IAM workload identity template ARN the Runtime's agents attest against; " +
+          "can be replaced after deploy but not removed",
+        z.string().optional(),
+        { group: ACCESS_AND_PERMISSIONS },
+      ),
+      flag(
         "authorizer-type",
         "inbound authorizer type (AWS_IAM or CUSTOM_JWT)",
         RuntimeAuthorizerTypeSchema.optional(),
@@ -321,6 +328,7 @@ export const createAddRuntimeHandler = (config: AddProjectResourceConfig) =>
         description: flags.description,
         executionRoleArn: flags["role-arn"],
         additionalPolicies: flags["additional-policies"],
+        workloadIdentityTemplateArn: flags["workload-identity-template-arn"],
         envVars: toEnvironmentVariables(inputEnvironmentVariables),
         networkMode: flags["network-mode"],
         networkConfig: parseJsonFlag("network-config", flags["network-config"]),
