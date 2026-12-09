@@ -494,6 +494,32 @@ describe("runtime custom validation", () => {
     expect(ProjectRuntimeSchema.safeParse({ ...prebuiltAgent, ...vpc }).success).toBe(true);
     expect(ProjectRuntimeSchema.safeParse(containerAgent).success).toBe(true);
   });
+  it("accepts workload identity templates owned by an account or an organization, in any partition", () => {
+    for (const arn of [
+      "arn:aws:iam::123456789012:workload-identity-template/MyTemplate",
+      "arn:aws-cn:iam::123456789012:workload-identity-template/path/to/My.Template@v1",
+      "arn:aws-us-gov:iam::o-a1b2c3d4e5:workload-identity-template/MyTemplate",
+    ]) {
+      expect(
+        ProjectRuntimeSchema.safeParse({ ...codeZipAgent, workloadIdentityTemplateArn: arn })
+          .success,
+      ).toBe(true);
+    }
+  });
+  it("rejects values that are not workload identity template ARNs", () => {
+    for (const arn of [
+      "arn:aws:iam::123456789012:role/MyRole",
+      "arn:aws:iam:us-west-2:123456789012:workload-identity-template/MyTemplate",
+      "arn:aws:iam::12345:workload-identity-template/MyTemplate",
+      "arn:aws:iam::123456789012:workload-identity-template/",
+      `arn:aws:iam::123456789012:workload-identity-template/${"a".repeat(1000)}`,
+    ]) {
+      expect(
+        ProjectRuntimeSchema.safeParse({ ...codeZipAgent, workloadIdentityTemplateArn: arn })
+          .success,
+      ).toBe(false);
+    }
+  });
 });
 
 describe("platformVersion", () => {

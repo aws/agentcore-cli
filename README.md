@@ -117,6 +117,13 @@ For a runtime with a build warmup hook (`hooksConfiguration.build.warmup`), dev 
 `GET /ping`, then sends the hook's `memory` and `disk` calls as platform version V2 does, and fails
 the start if either fails.
 
+A runtime's `workloadIdentityTemplateArn` (`agentcore add runtime --workload-identity-template-arn`)
+attaches an IAM workload identity template its agents attest against. The template must be in the
+deployment target's partition and owned by its account or organization, and the deploying identity
+needs `iam:PassWorkloadIdentityTemplate` on it. The service accepts a template only on a runtime that
+supports one, and only at creation: after deploy you can replace it with another template but not
+remove it, and adding one to an already-deployed runtime is rejected.
+
 See [payment checkout configuration](docs/payments.md) for merchant providers, billing connectors, and intent inspection.
 
 New payment credentials receive provider names that payment connectors can reference.

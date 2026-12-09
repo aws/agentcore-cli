@@ -286,6 +286,19 @@ export const RuntimeHooksConfigurationSchema = z.looseObject({
   build: z.looseObject({ warmup: LifecycleHookSchema.optional() }).optional(),
 });
 export type RuntimeHooksConfiguration = z.infer<typeof RuntimeHooksConfigurationSchema>;
+// Mirrors the AgentCore control plane's own pattern and length. The owner is the
+// account or the AWS Organization (o-...) that owns the template. Which runtimes
+// may carry one (platform version, capacity provider) and whether it can change
+// on update are left to the service, which knows the deployed runtime's state.
+export const WORKLOAD_IDENTITY_TEMPLATE_ARN_PATTERN =
+  /^arn:aws(-[^:]+)?:iam::([0-9]{12}|o-[a-z0-9]{10,32}):workload-identity-template\/[a-zA-Z0-9_+=,.@/-]+$/;
+export const WorkloadIdentityTemplateArnSchema = z
+  .string()
+  .max(1011, "Must be at most 1011 characters")
+  .regex(
+    WORKLOAD_IDENTITY_TEMPLATE_ARN_PATTERN,
+    "Must be an IAM workload identity template ARN (arn:aws[-*]:iam::{account-or-o-org-id}:workload-identity-template/{name})",
+  );
 export const RuntimeEndpointNameSchema = z
   .string()
   .min(1, "Endpoint name is required")
@@ -507,6 +520,12 @@ export const ProjectRuntimeSchema = z
     requestHeaderAllowlist: RequestHeaderAllowlistSchema.optional(),
     executionRoleArn: z.string().optional(),
     additionalPolicies: z.array(z.string().min(1)).optional(),
+    /**
+     * IAM workload identity template the runtime's agents attest against. The
+     * deploying identity needs iam:PassWorkloadIdentityTemplate on it. Once
+     * deployed it can be replaced with another template but not removed.
+     */
+    workloadIdentityTemplateArn: WorkloadIdentityTemplateArnSchema.optional(),
     /** Enables the CDK-managed Bedrock Managed Agents session role for this runtime. */
     bedrockManagedAgents: z.boolean().optional(),
     authorizerType: RuntimeAuthorizerTypeSchema.optional(),

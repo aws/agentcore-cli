@@ -11,6 +11,7 @@ const RuntimeInfraConfigSchema = z.object({
   description: ProjectRuntimeSchema.shape.description,
   executionRoleArn: ProjectRuntimeSchema.shape.executionRoleArn,
   additionalPolicies: ProjectRuntimeSchema.shape.additionalPolicies,
+  workloadIdentityTemplateArn: ProjectRuntimeSchema.shape.workloadIdentityTemplateArn,
   envVars: ProjectRuntimeSchema.shape.envVars,
   networkMode: ProjectRuntimeSchema.shape.networkMode,
   platformVersion: ProjectRuntimeSchema.shape.platformVersion,
