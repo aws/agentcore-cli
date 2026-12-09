@@ -699,6 +699,14 @@ export const ProjectRuntimeSchema = z
     const cpuConfigs = data.cpuConfigurations ?? [];
     if (cpuConfigs.length > 0) {
       const hasX86 = cpuConfigs.some((c) => c.architecture === "X86_64");
+      if (hasX86 && data.box) {
+        ctx.addIssue({
+          code: "custom",
+          message:
+            "cpuConfigurations with architecture X86_64 is not supported for Box runtimes; Box requires ARM64",
+          path: ["cpuConfigurations"],
+        });
+      }
       if (hasX86 && data.platformVersion === "V1") {
         ctx.addIssue({
           code: "custom",

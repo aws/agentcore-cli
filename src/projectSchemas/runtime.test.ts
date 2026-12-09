@@ -146,6 +146,30 @@ describe("runtime custom validation", () => {
   it("accepts absent cpuConfigurations", () => {
     expect(ProjectRuntimeSchema.safeParse(codeZipAgent).success).toBe(true);
   });
+  it("rejects cpuConfigurations with X86_64 on a Box runtime", () => {
+    const result = ProjectRuntimeSchema.safeParse({
+      ...codeZipAgent,
+      platformVersion: "V2",
+      cpuConfigurations: [{ architecture: "X86_64" }],
+      box: { version: "0.3.3" },
+    });
+    expect(result.success).toBe(false);
+    expect(
+      result.error?.issues.some(
+        (i) => i.path.includes("cpuConfigurations") && i.message.includes("Box"),
+      ),
+    ).toBe(true);
+  });
+  it("accepts ARM64 on a Box runtime", () => {
+    expect(
+      ProjectRuntimeSchema.safeParse({
+        ...codeZipAgent,
+        platformVersion: "V2",
+        cpuConfigurations: [{ architecture: "ARM64" }],
+        box: { version: "0.3.3" },
+      }).success,
+    ).toBe(true);
+  });
   it("couples VPC mode and network configuration", () => {
     expect(ProjectRuntimeSchema.safeParse({ ...codeZipAgent, networkMode: "VPC" }).success).toBe(
       false,
