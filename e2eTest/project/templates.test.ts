@@ -1,10 +1,11 @@
 import { describe, expect, test } from "vitest";
+import { CloudFormationClient, paginateListStackResources } from "@aws-sdk/client-cloudformation";
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { cp, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import z from "zod";
 import { E2E_PREFIX, TAGS } from "../constants";
 import { CliRunner, parseResult, type RunResult } from "../helpers/run";
@@ -22,6 +23,8 @@ type RuntimeTemplateTestCase = {
   /** The runtime's runtimeVersion, written into agentcore.json after create; the template's otherwise. */
   runtimeVersion?: string;
   skip?: boolean;
+  /** Flags passed to `agentcore create` after the template's, such as `--containment private-vpc`. */
+  createFlags?: string[];
   /**
    * A Strands Box template: it runs its agent in a box on AgentCore Runtime, so the test checks the
    * Runtime's logs for box starting it. `agentcore dev` runs box on the protocol's fixed ingress port (8080, 8000 or 9000), so the
@@ -902,6 +905,83 @@ describe.skipIf(!BOX_ON_PATH)(
   },
 );
 
+// `agentcore create --containment private-vpc` puts the runtime in a private VPC of its own, with
+// no internet path: no internet gateway and no NAT gateway, only interface endpoints. The agent
+// still answers, which proves its model calls reach Bedrock through the Box gateway's endpoint,
+// and it recalls a fact within a session, which proves its Memory calls reach the AgentCore data
+// plane through the VPC's endpoint. The L3 retains the VPC when the stack goes, because AgentCore
+// keeps the runtime's network interfaces for up to 8 hours; e2eTest/setup.ts deletes it later.
+describe.skipIf(!BOX_ON_PATH)(
+  "private-VPC containment on AgentCore Runtime for a Strands Box template",
+  { tags: [TAGS.BOX] },
+  () => {
+    const cli = new CliRunner();
+    const strands = BOX_TEMPLATES.find((t) => t.template === "agent-python-strands-box");
+    if (!strands) throw new Error("BOX_TEMPLATES lacks the strands box case");
+
+    test.concurrent(
+      "a private-VPC runtime has no internet path and still reaches its model and Memory",
+      { timeout: DEPLOY_TEST_TIMEOUT },
+      async () => {
+        const projectDir = await createTemplateProject(cli, {
+          ...strands,
+          createFlags: ["--containment", "private-vpc"],
+        });
+        const spec = JSON.parse(
+          await readFile(join(projectDir, "agentcore", "agentcore.json"), "utf8"),
+        ) as { runtimes: { name: string; containment?: string }[] };
+        expect(spec.runtimes.map((runtime) => runtime.containment)).toEqual(["PRIVATE_VPC"]);
+
+        const color = `teal${Date.now().toString(36).slice(-4)}`;
+        await deployed(cli, projectDir, async () => {
+          const types = await stackResourceTypes(projectDir);
+          expect(types).toContain("AWS::EC2::VPC");
+          expect(types).toContain("AWS::EC2::VPCEndpoint");
+          expect(types).not.toContain("AWS::EC2::InternetGateway");
+          expect(types).not.toContain("AWS::EC2::NatGateway");
+          expect(types).not.toContain("AWS::EC2::EgressOnlyInternetGateway");
+
+          const session = getSessionId("box-vpc");
+          await ask(
+            cli,
+            projectDir,
+            CREATED_RUNTIME_NAME,
+            session,
+            `My favorite color is ${color}. Remember it.`,
+          );
+          expect(
+            await ask(cli, projectDir, CREATED_RUNTIME_NAME, session, "What is my favorite color?"),
+          ).toMatch(new RegExp(color, "i"));
+          await assertRunsInBox(cli, projectDir);
+        });
+      },
+    );
+  },
+);
+
+/**
+ * The resource types of the stack that `projectDir` deployed to its one deployment target: the
+ * stack `AgentCore-<project>-<target>`, in the target's region.
+ */
+async function stackResourceTypes(projectDir: string): Promise<string[]> {
+  const targets = JSON.parse(
+    await readFile(join(projectDir, "agentcore", "aws-targets.json"), "utf8"),
+  ) as { name: string; region: string }[];
+  expect(targets).toHaveLength(1);
+  const [target] = targets as [{ name: string; region: string }];
+  const client = new CloudFormationClient({ region: target.region });
+  const types: string[] = [];
+  for await (const page of paginateListStackResources(
+    { client },
+    { StackName: `AgentCore-${basename(projectDir)}-${target.name}` },
+  )) {
+    for (const resource of page.StackResourceSummaries ?? []) {
+      if (resource.ResourceType) types.push(resource.ResourceType);
+    }
+  }
+  return types;
+}
+
 /**
  * The text of an invoke reply. A streamed reply is server-sent events, whose text arrives split
  * across `contentBlockDelta` events, so a word can span two of them; the text is their join. Any
@@ -1475,7 +1555,16 @@ async function createTemplateProject(
   const created = parseResult(
     ProjectCreatedSchema,
     await cli.run(
-      ["create", "--name", projectName, "--template", runtime.template, "--skip-git", "--json"],
+      [
+        "create",
+        "--name",
+        projectName,
+        "--template",
+        runtime.template,
+        ...(runtime.createFlags ?? []),
+        "--skip-git",
+        "--json",
+      ],
       parent,
     ),
   );
