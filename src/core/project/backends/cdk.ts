@@ -38,6 +38,8 @@ import {
   type ManagedRepository,
 } from "./cdk/localContainers";
 import { buildxDriverWarning, checkArm64Builder, selectBuildxBuilder } from "./cdk/arm64Builder";
+import { checkAmd64Builder } from "./cdk/amd64Builder";
+import type { ProjectRuntime } from "../../../projectSchemas/runtime";
 import { localImageBuilds } from "./cdk/localImages";
 import { resolveCdkDockerExecutable } from "../../dev/containerTool";
 import { syncCdkDependencies } from "./cdk/dependencies";
@@ -266,6 +268,28 @@ function isAuthorizationError(error: unknown): boolean {
   );
 }
 
+/** Which CPU architectures the project's ContainerLocal workloads need. */
+function localContainerArchitectures(
+  runtimes: readonly ProjectRuntime[],
+  builds: WorkloadBuilds,
+): { needsArm64: boolean; needsAmd64: boolean } {
+  let needsArm64 = false;
+  let needsAmd64 = false;
+  for (const runtime of runtimes) {
+    const key: WorkloadKey = `runtime/${runtime.name}`;
+    if (builds[key] !== "ContainerLocal") continue;
+    const isX86 =
+      (runtime.cpuConfigurations?.length ?? 0) > 0 &&
+      runtime.cpuConfigurations!.some((c) => c.architecture === "X86_64");
+    if (isX86) needsAmd64 = true;
+    else needsArm64 = true;
+  }
+  for (const [key, build] of Object.entries(builds)) {
+    if (key.startsWith("harness/") && build === "ContainerLocal") needsArm64 = true;
+  }
+  return { needsArm64, needsAmd64 };
+}
+
 /** Builds and deploys projects through the scaffolded CDK app. */
 export class CdkBackend implements ProjectBackend {
   private readonly logger: Logger;
@@ -462,13 +486,35 @@ export class CdkBackend implements ProjectBackend {
     );
     if (images.length === 0) return;
     const executable = await this.resolveContainerExecutable();
-    yield { type: "step", message: `checking that ${executable} can build Linux ARM64 images` };
-    const report = await this.checkLocalBuilder(this.runner, project.rootPath, executable);
-    const warning = buildxDriverWarning(report, executable);
-    if (warning) yield { type: "warning", message: warning };
-    // Docker with buildx may build with a driver that keeps the image out of the
-    // local store; --load keeps it there. Finch and Podman load by default.
-    const load = report.buildx !== undefined;
+    const { needsArm64, needsAmd64 } = localContainerArchitectures(project.spec.runtimes, builds);
+    // Respect the user's BUILDX_BUILDER env var — do not call selectBuildxBuilder here.
+    // The build path inherits the user's builder choice; selectBuildxBuilder is for deploy
+    // where CDK needs builder coordination.
+    const userBuilder = process.env.BUILDX_BUILDER;
+    const buildxOpts = userBuilder ? { buildxBuilder: userBuilder } : {};
+    let load = false;
+    if (needsAmd64) {
+      yield { type: "step", message: `checking that ${executable} can build Linux AMD64 images` };
+      const amd64Report = await checkAmd64Builder(
+        this.runner,
+        project.rootPath,
+        executable,
+        buildxOpts,
+      );
+      if (amd64Report.buildx) load = true;
+    }
+    if (needsArm64) {
+      yield { type: "step", message: `checking that ${executable} can build Linux ARM64 images` };
+      const report = await this.checkLocalBuilder(
+        this.runner,
+        project.rootPath,
+        executable,
+        buildxOpts,
+      );
+      const warning = buildxDriverWarning(report, executable);
+      if (warning) yield { type: "warning", message: warning };
+      load = report.buildx !== undefined;
+    }
     for (const image of images) {
       yield { type: "step", message: `building ${image.resource} image ${image.tag}` };
       try {
@@ -536,24 +582,36 @@ export class CdkBackend implements ProjectBackend {
     );
     if (hasLocalContainerBuilds(builds)) {
       containerExecutable = await this.resolveContainerExecutable();
-      yield {
-        type: "step",
-        message: `checking that ${containerExecutable} can build Linux ARM64 images`,
-      };
+      const { needsArm64, needsAmd64 } = localContainerArchitectures(project.spec.runtimes, builds);
       const selection = await selectBuildxBuilder(
         this.runner,
         project.rootPath,
         containerExecutable,
       );
       buildxBuilder = selection.buildxBuilder;
-      const report = await this.checkLocalBuilder(
-        this.runner,
-        project.rootPath,
-        containerExecutable,
-        { ...(buildxBuilder && { buildxBuilder }) },
-      );
-      const warning = selection.warning ?? buildxDriverWarning(report, containerExecutable);
-      if (warning) yield { type: "warning", message: warning };
+      if (needsAmd64) {
+        yield {
+          type: "step",
+          message: `checking that ${containerExecutable} can build Linux AMD64 images`,
+        };
+        await checkAmd64Builder(this.runner, project.rootPath, containerExecutable, {
+          ...(buildxBuilder && { buildxBuilder }),
+        });
+      }
+      if (needsArm64) {
+        yield {
+          type: "step",
+          message: `checking that ${containerExecutable} can build Linux ARM64 images`,
+        };
+        const report = await this.checkLocalBuilder(
+          this.runner,
+          project.rootPath,
+          containerExecutable,
+          { ...(buildxBuilder && { buildxBuilder }) },
+        );
+        const warning = selection.warning ?? buildxDriverWarning(report, containerExecutable);
+        if (warning) yield { type: "warning", message: warning };
+      }
       const roleWarning = byoExecutionRoleWarning(local);
       if (roleWarning) yield { type: "warning", message: roleWarning };
     }
@@ -608,17 +666,20 @@ export class CdkBackend implements ProjectBackend {
     const artifact = await stackArtifactForTarget(this.json, assemblyDirectory, target.name);
     // Checked against the stack this deploy is about to update, before teardown
     // detection, bootstrap, or the deploy itself touch it.
+    let deployedTemplate: DeployedTemplate | undefined;
     if (Object.keys(builds).length) {
       yield { type: "step", message: "checking deployed workload build modes" };
-      const warning = await this.assertBuildModesUnchanged(
+      const result = await this.assertBuildModesUnchanged(
         project,
         target,
         credentials,
         builds,
         artifact.stackName,
       );
-      if (warning) yield { type: "warning", message: warning };
+      if (result.warning) yield { type: "warning", message: result.warning };
+      deployedTemplate = result.deployedTemplate;
     }
+    this.assertCpuArchitecturesUnchanged(project, target, deployedTemplate);
     const options = {
       assemblyDirectory,
       credentials,
@@ -1157,12 +1218,12 @@ export class CdkBackend implements ProjectBackend {
     credentials: CdkCredentialProvider,
     builds: WorkloadBuilds,
     stackName: string,
-  ): Promise<string | undefined> {
+  ): Promise<{ warning?: string; deployedTemplate?: DeployedTemplate }> {
     let template: string | undefined;
     let deployedStackName = stackName;
     try {
       const stack = await this.describeStack(target.region, credentials, stackName);
-      if (!stack || NOT_DEPLOYED_STACK_STATUSES.has(stack.StackStatus ?? "")) return undefined;
+      if (!stack || NOT_DEPLOYED_STACK_STATUSES.has(stack.StackStatus ?? "")) return {};
       deployedStackName = stack.StackId ?? stackName;
       const client = this.createCloudFormationClient({ region: target.region, credentials });
       const previous = await client.send(
@@ -1182,7 +1243,13 @@ export class CdkBackend implements ProjectBackend {
           cause: error,
         });
       }
-      return `${message} Skipping the check because no workload uses ContainerLocal.`;
+      const hasCpuConfigs = project.spec.runtimes.some(
+        (r) => (r.cpuConfigurations?.length ?? 0) > 0,
+      );
+      const skipped = hasCpuConfigs
+        ? "Skipping build-mode and CPU architecture checks."
+        : "Skipping the check because no workload uses ContainerLocal.";
+      return { warning: `${message} ${skipped}` };
     }
     if (!template) {
       throw new ProjectStateError(
@@ -1207,7 +1274,54 @@ export class CdkBackend implements ProjectBackend {
           : [],
       },
     );
-    return undefined;
+    return { deployedTemplate: deployed };
+  }
+
+  /**
+   * CPU architecture is immutable after creation (CFN create-only property).
+   * Compares the deployed template's CpuConfigurations against the local spec
+   * and throws if any runtime's architecture would change.
+   *
+   * Accepts the already-read deployed template so the caller can share it with
+   * assertBuildModesUnchanged. When the template is unavailable (first deploy
+   * or permissions), pass undefined — the check is skipped.
+   */
+  private assertCpuArchitecturesUnchanged(
+    project: Project,
+    target: AwsDeploymentTarget,
+    deployedTemplate: DeployedTemplate | undefined,
+  ): void {
+    if (project.spec.runtimes.length === 0 || !deployedTemplate) return;
+
+    const resources = (deployedTemplate as Record<string, unknown>).Resources as
+      Record<string, { Type?: string; Properties?: Record<string, unknown> }> | undefined;
+    if (!resources) return;
+
+    for (const runtime of project.spec.runtimes) {
+      const localArch = runtime.cpuConfigurations?.[0]?.architecture ?? "ARM64";
+      const targetName = project.spec.migratedFrom ? undefined : target.name;
+      const physicalName = [
+        project.name,
+        ...(targetName ? [targetName.replace(/-/g, "_")] : []),
+        runtime.name,
+      ].join("_");
+      const runtimeResources = Object.values(resources).filter(
+        (res) =>
+          res.Type === "AWS::BedrockAgentCore::Runtime" &&
+          String(res.Properties?.AgentRuntimeName ?? "") === physicalName,
+      );
+      for (const res of runtimeResources) {
+        const deployedConfigs = res.Properties?.CpuConfigurations as
+          Array<{ Architecture?: string }> | undefined;
+        const deployedArch = deployedConfigs?.[0]?.Architecture ?? "ARM64";
+        if (deployedArch !== localArch) {
+          throw new ProjectStateError(
+            `Runtime "${runtime.name}" changes cpuConfigurations architecture from ${deployedArch} to ${localArch}. ` +
+              "CPU architecture is immutable after creation. Delete and recreate the Runtime to change architecture.",
+          );
+        }
+      }
+    }
   }
 
   /**

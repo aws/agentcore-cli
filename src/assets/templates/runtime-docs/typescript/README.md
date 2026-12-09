@@ -124,7 +124,7 @@ Full contract: https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/run
 
 Every protocol also shares these:
 
-- AgentCore runs your code on **ARM64** Linux and expects it to listen on
+- AgentCore runs your code on **{{archLabel}}** Linux and expects it to listen on
   `0.0.0.0`.
 - Each request carries an `X-Amzn-Bedrock-AgentCore-Runtime-Session-Id`
   header. Requests with the same session ID go to the same session (the same
@@ -346,8 +346,8 @@ Nothing else needs to change in `agentcore.json`.
 
 Requirements for the image:
 
-- **ARM64.** Images are built natively on ARM64 in AWS CodeBuild, so your
-  base image has to support `linux/arm64`.
+- **{{archLabel}}.** Images are built natively on {{archLabel}} in AWS CodeBuild, so your
+  base image has to support `{{dockerPlatform}}`.
 - **Port.** Listen on `0.0.0.0` on port {{port}} and `EXPOSE` it.
 - **Non-root user.** Recommended: run as a non-root user.
 - **Lockfile.** If you install with `npm ci`, commit `package-lock.json`.

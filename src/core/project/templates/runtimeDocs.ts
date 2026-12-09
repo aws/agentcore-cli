@@ -58,12 +58,17 @@ export async function runtimeDocsTree(
   input: RuntimeDocsConfig,
 ): Promise<FsTreeNode> {
   const protocol = input.protocol ?? "HTTP";
+  const isX86 = input.cpuConfigurations?.some((c) => c.architecture === "X86_64") ?? false;
   const context = {
     name: input.name,
     protocol,
     port: PROTOCOL_PORTS[protocol],
     entrypoint: docsRuntimeEntrypoint(input.language),
     contractPage: protocol.toLowerCase(),
+    arch: isX86 ? "X86_64" : "ARM64",
+    archLabel: isX86 ? "X86_64" : "ARM64",
+    dockerPlatform: isX86 ? "linux/amd64" : "linux/arm64",
+    wheelArch: isX86 ? "x86_64" : "aarch64",
     // Supported and starting versions, from the schema so the docs follow it.
     versions: {
       latestPython: versionNumber(LATEST_PYTHON),
@@ -161,6 +166,9 @@ export function buildDocsRuntimeSpec(input: RuntimeDocsConfig): ProjectRuntime {
     ...(infra.networkMode && { networkMode: infra.networkMode }),
     ...(infra.networkConfig && { networkConfig: infra.networkConfig }),
     ...(infra.platformVersion && { platformVersion: infra.platformVersion }),
+    ...((infra.cpuConfigurations?.length ?? 0) > 0 && {
+      cpuConfigurations: infra.cpuConfigurations,
+    }),
     ...(infra.authorizerType && { authorizerType: infra.authorizerType }),
     ...(infra.authorizerConfiguration && {
       authorizerConfiguration: infra.authorizerConfiguration,

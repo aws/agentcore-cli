@@ -483,6 +483,8 @@ describe("project add runtime", () => {
     '{"LOG_LEVEL":"debug","APP_ENV":"staging"}',
     "--filesystem-configurations",
     '[{"sessionStorage":{"mountPath":"/mnt/data"}}]',
+    "--cpu-configurations",
+    '[{"architecture":"X86_64"}]',
     "--tags",
     '{"team":"ml","env":"test"}',
   ];
@@ -661,8 +663,66 @@ describe("project add runtime", () => {
         { name: "APP_ENV", value: "staging" },
       ],
       filesystemConfigurations: [{ sessionStorage: { mountPath: "/mnt/data" } }],
+      cpuConfigurations: [{ architecture: "X86_64" }],
       tags: { team: "ml", env: "test" },
     });
+  });
+
+  test("cpuConfigurations with X86_64 is written to the spec entry", async () => {
+    const { projectRoot, cleanup } = await initProject();
+    cleanups.push(cleanup);
+    await run([
+      "add",
+      "runtime",
+      "--name",
+      "x86_agent",
+      "--language",
+      "python",
+      "--platform-version",
+      "V2",
+      "--cpu-configurations",
+      '[{"architecture":"X86_64"}]',
+    ]);
+
+    const runtime = await runtimeOf(projectRoot, "x86_agent");
+    expect(runtime.cpuConfigurations).toEqual([{ architecture: "X86_64" }]);
+    expect(runtime.platformVersion).toBe("V2");
+  });
+
+  test("cpuConfigurations with X86_64 and V1 is rejected", async () => {
+    const { cleanup } = await initProject();
+    cleanups.push(cleanup);
+    await expect(
+      run([
+        "add",
+        "runtime",
+        "--name",
+        "bad_agent",
+        "--language",
+        "python",
+        "--platform-version",
+        "V1",
+        "--cpu-configurations",
+        '[{"architecture":"X86_64"}]',
+      ]),
+    ).rejects.toThrow(/requires platformVersion V2/);
+  });
+
+  test("cpuConfigurations with invalid JSON is rejected", async () => {
+    const { cleanup } = await initProject();
+    cleanups.push(cleanup);
+    await expect(
+      run([
+        "add",
+        "runtime",
+        "--name",
+        "bad_agent",
+        "--language",
+        "python",
+        "--cpu-configurations",
+        "not-json",
+      ]),
+    ).rejects.toThrow(/Invalid JSON|parse|unexpected/i);
   });
 
   test("an S3 bucket mount is written to the spec entry", async () => {

@@ -2,6 +2,7 @@ import {
   ContainerUriSchema,
   MAX_CONTAINER_BUILD_SECURITY_GROUPS,
   NetworkModeSchema,
+  CpuArchitectureSchema,
   type PlatformVersion,
   PlatformVersionSchema,
   ProtocolModeSchema,
@@ -235,6 +236,10 @@ export const FilesystemConfigurationSchema = z.union([
   z.strictObject({ s3BucketMount: S3BucketMountConfigSchema }),
 ]);
 export type FilesystemConfiguration = z.infer<typeof FilesystemConfigurationSchema>;
+export const CpuConfigurationSchema = z.strictObject({
+  architecture: CpuArchitectureSchema,
+});
+export type CpuConfiguration = z.infer<typeof CpuConfigurationSchema>;
 export const LIFECYCLE_TIMEOUT_MIN = 60;
 export const LIFECYCLE_TIMEOUT_MAX = 28800;
 export const LifecycleConfigurationSchema = z
@@ -492,6 +497,8 @@ export const ProjectRuntimeSchema = z
      * runtime of a Box project needs `"V2"`; create writes it.
      */
     platformVersion: PlatformVersionSchema.optional(),
+    /** X86_64 requires platformVersion V2. At most one entry. Immutable after create. */
+    cpuConfigurations: z.array(CpuConfigurationSchema).max(1).optional(),
     envVars: z.array(EnvVarSchema).optional(),
     networkMode: NetworkModeSchema.optional(),
     networkConfig: NetworkConfigSchema.optional(),
@@ -686,6 +693,33 @@ export const ProjectRuntimeSchema = z
           code: "custom",
           message: "Filesystem mount paths must be unique",
           path: ["filesystemConfigurations"],
+        });
+      }
+    }
+    const cpuConfigs = data.cpuConfigurations ?? [];
+    if (cpuConfigs.length > 0) {
+      const hasX86 = cpuConfigs.some((c) => c.architecture === "X86_64");
+      if (hasX86 && data.box) {
+        ctx.addIssue({
+          code: "custom",
+          message:
+            "cpuConfigurations with architecture X86_64 is not supported for Box runtimes; Box requires ARM64",
+          path: ["cpuConfigurations"],
+        });
+      }
+      if (hasX86 && data.platformVersion === "V1") {
+        ctx.addIssue({
+          code: "custom",
+          message: "cpuConfigurations with architecture X86_64 requires platformVersion V2",
+          path: ["cpuConfigurations"],
+        });
+      }
+      if (hasX86 && !data.platformVersion) {
+        ctx.addIssue({
+          code: "custom",
+          message:
+            "cpuConfigurations with architecture X86_64 requires platformVersion V2; set --platform-version V2",
+          path: ["cpuConfigurations"],
         });
       }
     }
