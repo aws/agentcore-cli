@@ -14,6 +14,7 @@ const RuntimeInfraConfigSchema = z.object({
   envVars: ProjectRuntimeSchema.shape.envVars,
   networkMode: ProjectRuntimeSchema.shape.networkMode,
   platformVersion: ProjectRuntimeSchema.shape.platformVersion,
+  cpuConfigurations: ProjectRuntimeSchema.shape.cpuConfigurations,
   networkConfig: ProjectRuntimeSchema.shape.networkConfig,
   authorizerType: ProjectRuntimeSchema.shape.authorizerType,
   authorizerConfiguration: ProjectRuntimeSchema.shape.authorizerConfiguration,

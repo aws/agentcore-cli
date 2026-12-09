@@ -136,6 +136,9 @@ function buildRuntimeSpec(input: RuntimeResourceConfig): ProjectRuntime {
     ...(infra.networkMode && { networkMode: infra.networkMode }),
     ...(infra.networkConfig && { networkConfig: infra.networkConfig }),
     ...(infra.platformVersion && { platformVersion: infra.platformVersion }),
+    ...((infra.cpuConfigurations?.length ?? 0) > 0 && {
+      cpuConfigurations: infra.cpuConfigurations,
+    }),
     ...(infra.authorizerType && { authorizerType: infra.authorizerType }),
     ...(infra.authorizerConfiguration && {
       authorizerConfiguration: infra.authorizerConfiguration,

@@ -92,6 +92,60 @@ describe("runtime custom validation", () => {
       );
     }
   });
+  it("accepts cpuConfigurations with ARM64", () => {
+    expect(
+      ProjectRuntimeSchema.safeParse({
+        ...codeZipAgent,
+        cpuConfigurations: [{ architecture: "ARM64" }],
+      }).success,
+    ).toBe(true);
+  });
+  it("accepts cpuConfigurations with X86_64 when platformVersion is V2", () => {
+    expect(
+      ProjectRuntimeSchema.safeParse({
+        ...codeZipAgent,
+        platformVersion: "V2",
+        cpuConfigurations: [{ architecture: "X86_64" }],
+      }).success,
+    ).toBe(true);
+  });
+  it("rejects cpuConfigurations with X86_64 when platformVersion is V1", () => {
+    const result = ProjectRuntimeSchema.safeParse({
+      ...codeZipAgent,
+      platformVersion: "V1",
+      cpuConfigurations: [{ architecture: "X86_64" }],
+    });
+    expect(result.success).toBe(false);
+    expect(result.error?.issues.some((i) => i.path.includes("cpuConfigurations"))).toBe(true);
+  });
+  it("rejects cpuConfigurations with X86_64 when platformVersion is absent", () => {
+    const result = ProjectRuntimeSchema.safeParse({
+      ...codeZipAgent,
+      cpuConfigurations: [{ architecture: "X86_64" }],
+    });
+    expect(result.success).toBe(false);
+    expect(result.error?.issues.some((i) => i.path.includes("cpuConfigurations"))).toBe(true);
+  });
+  it("rejects cpuConfigurations with an invalid architecture", () => {
+    expect(
+      ProjectRuntimeSchema.safeParse({
+        ...codeZipAgent,
+        cpuConfigurations: [{ architecture: "x86" }],
+      }).success,
+    ).toBe(false);
+  });
+  it("rejects cpuConfigurations with more than one entry", () => {
+    expect(
+      ProjectRuntimeSchema.safeParse({
+        ...codeZipAgent,
+        platformVersion: "V2",
+        cpuConfigurations: [{ architecture: "ARM64" }, { architecture: "X86_64" }],
+      }).success,
+    ).toBe(false);
+  });
+  it("accepts absent cpuConfigurations", () => {
+    expect(ProjectRuntimeSchema.safeParse(codeZipAgent).success).toBe(true);
+  });
   it("couples VPC mode and network configuration", () => {
     expect(ProjectRuntimeSchema.safeParse({ ...codeZipAgent, networkMode: "VPC" }).success).toBe(
       false,

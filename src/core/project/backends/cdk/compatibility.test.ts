@@ -253,6 +253,7 @@ describe("assertCdkFeatureSupport", () => {
     expect(CDK_FEATURE_RELEASES).toEqual({
       ContainerLocal: "1.2.0",
       "Runtime containerUri": "1.3.0",
+      "Runtime cpuConfigurations": "1.7.0",
       "merchant payment credentials (Stripe, PayPal, Amazon Pay)": "1.4.0",
       "AwsBilling payment connectors": "1.4.0",
     });
@@ -362,15 +363,36 @@ describe("cdkFeaturesFor", () => {
       "Runtime containerUri",
     ]);
   });
+  test("derives cpuConfigurations feature from runtimes with cpuConfigurations", () => {
+    expect(
+      cdkFeaturesFor(
+        { "runtime/a": "CodeZip" },
+        {
+          credentials: [],
+          runtimes: [
+            { cpuConfigurations: [{ architecture: "X86_64" }] } as ProjectSpec["runtimes"][0],
+          ],
+        },
+      ),
+    ).toContain("Runtime cpuConfigurations");
+    expect(
+      cdkFeaturesFor({ "runtime/a": "CodeZip" }, { credentials: [], runtimes: [] }),
+    ).not.toContain("Runtime cpuConfigurations");
+  });
   test("derives payment features from merchant credentials and AwsBilling connectors", () => {
     const credential = (provider: "CoinbaseCDP" | "Stripe") =>
       ({ authorizerType: "PaymentCredentialProvider", name: "pay", provider }) as const;
     const awsBilling = [
       { name: "billing", connectors: [{ name: "aws", provider: "AwsBilling" }] },
     ] as unknown as ProjectSpec["payments"];
-    expect(cdkFeaturesFor({}, { credentials: [credential("CoinbaseCDP")] })).toEqual([]);
+    expect(cdkFeaturesFor({}, { credentials: [credential("CoinbaseCDP")], runtimes: [] })).toEqual(
+      [],
+    );
     expect(
-      cdkFeaturesFor({}, { credentials: [credential("Stripe")], payments: awsBilling }),
+      cdkFeaturesFor(
+        {},
+        { credentials: [credential("Stripe")], payments: awsBilling, runtimes: [] },
+      ),
     ).toEqual([
       "merchant payment credentials (Stripe, PayPal, Amazon Pay)",
       "AwsBilling payment connectors",

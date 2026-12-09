@@ -506,7 +506,8 @@ describe("CdkBackend.build", () => {
       }),
     });
     const events = await collect(h.backend.build(p, NO_BOX_NETWORKS));
-    expect(h.commands[1]?.command.slice(0, 3)).toEqual(["docker", "build", "--load"]);
+    const buildCmd = h.commands.find((c) => c.command[0] === "docker" && c.command[1] === "build");
+    expect(buildCmd?.command.slice(0, 3)).toEqual(["docker", "build", "--load"]);
     const warnings = events.filter((event) => event.type === "warning");
     expect(warnings.map((event) => event.message).join("\n")).toContain(
       "build and publish with the docker-driver builder of the active Docker context",

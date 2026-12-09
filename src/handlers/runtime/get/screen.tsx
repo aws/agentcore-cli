@@ -72,6 +72,7 @@ export function RuntimeGetScreen(props: ScreenProps) {
         protocol: detail.data?.protocolConfiguration?.serverProtocol ?? "-",
         network: detail.data?.networkConfiguration?.networkMode ?? "-",
         platform: detail.data?.platformVersion ?? "-",
+        arch: detail.data?.cpuConfigurations?.[0]?.architecture ?? "-",
         memory: memoryBaseline(detail.data?.resourceConfigurations),
         hooks: hookSummary(detail.data?.hooksConfiguration),
         arn: detail.data?.agentRuntimeArn ?? "",

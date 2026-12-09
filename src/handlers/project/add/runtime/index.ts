@@ -48,7 +48,8 @@ type JsonRuntimeField =
   | "lifecycleConfiguration"
   | "resourceConfigurations"
   | "hooksConfiguration"
-  | "filesystemConfigurations";
+  | "filesystemConfigurations"
+  | "cpuConfigurations";
 
 type WithJsonFields<T> = Omit<T, JsonRuntimeField> & Partial<Record<JsonRuntimeField, unknown>>;
 
@@ -153,6 +154,12 @@ export const createAddRuntimeHandler = (config: AddProjectResourceConfig) =>
         "platform-version",
         "Runtime platform version: V1 or V2. If unset, the service picks the version for your account",
         PlatformVersionSchema.optional(),
+        { group: ENVIRONMENT },
+      ),
+      flag(
+        "cpu-configurations",
+        "CPU configurations (JSON array); each entry has an architecture: ARM64 (default) or X86_64 (requires V2)",
+        z.string().optional(),
         { group: ENVIRONMENT },
       ),
       flag(
@@ -318,6 +325,7 @@ export const createAddRuntimeHandler = (config: AddProjectResourceConfig) =>
         networkMode: flags["network-mode"],
         networkConfig: parseJsonFlag("network-config", flags["network-config"]),
         platformVersion: flags["platform-version"],
+        cpuConfigurations: parseJsonFlag("cpu-configurations", flags["cpu-configurations"]),
         authorizerType: flags["authorizer-type"],
         authorizerConfiguration: parseJsonFlag(
           "authorizer-configuration",
