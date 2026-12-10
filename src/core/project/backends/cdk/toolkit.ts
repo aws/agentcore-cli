@@ -13,7 +13,7 @@ import { AgentCoreCLIError } from "../../../../errors";
 import type { Logger } from "../../../../logging";
 
 export type CdkOperation =
-  | { kind: "bootstrap"; environments: string[]; templateFile?: string }
+  | { kind: "bootstrap"; environments: string[]; qualifier?: string; templateFile?: string }
   | { kind: "deploy"; stackArtifactId: string }
   | { kind: "destroy"; stackArtifactId: string };
 
@@ -235,6 +235,7 @@ export async function performCdkOperation(
     await toolkit.bootstrap(lib.BootstrapEnvironments.fromList(operation.environments), {
       parameters: lib.BootstrapStackParameters.withExisting({
         createCustomerMasterKey: true,
+        ...(operation.qualifier && { qualifier: operation.qualifier }),
       }),
       ...(operation.templateFile && {
         source: lib.BootstrapSource.customTemplate(operation.templateFile),

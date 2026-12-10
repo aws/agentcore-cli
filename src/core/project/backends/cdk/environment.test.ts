@@ -103,6 +103,22 @@ describe("readBootstrapState", () => {
 });
 
 describe("probeBootstrap", () => {
+  test("checks a configured qualifier before bootstrapping a shared stack", async () => {
+    const read = async () => [
+      {
+        ...stack("CREATE_COMPLETE", "30"),
+        Parameters: [{ ParameterKey: "Qualifier", ParameterValue: "corp" }],
+      },
+    ];
+    expect(await probeBootstrap("us-east-1", credentials, read, "corp")).toEqual({
+      kind: "current",
+      version: 30,
+    });
+    await expect(probeBootstrap("us-east-1", credentials, read, "other")).rejects.toThrow(
+      "reports 'corp'",
+    );
+  });
+
   test("treats only CloudFormation's stack-not-found response as absent", async () => {
     const notFound = Object.assign(new Error("Stack with id CDKToolkit does not exist"), {
       name: "ValidationError",

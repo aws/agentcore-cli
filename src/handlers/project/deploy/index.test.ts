@@ -340,6 +340,20 @@ describe("project deploy handler", () => {
     expect(legacyDeploys).toEqual([]);
   });
 
+  test("a v0 deploy refuses to ignore a target's custom physical stack name", async () => {
+    await inProjectWithTargets(JSON.stringify([{ ...DEFAULT_TARGET, stackName: "corp-orders" }]));
+    await writeFile(
+      join(process.cwd(), "agentcore", "agentcore.json"),
+      JSON.stringify({ name: "orders", version: 1 }),
+    );
+    const subject = await testDeployCommand({ outputs: {} }, [], {
+      runV0Deploy: async () => {
+        throw new Error("unexpected v0 handoff");
+      },
+    });
+    await expect(subject.run(["--yes"])).rejects.toThrow("uses CDK settings for v1");
+  });
+
   test("preserves the v0 deployer's non-zero exit code", async () => {
     await inProjectWithTargets();
     await writeFile(

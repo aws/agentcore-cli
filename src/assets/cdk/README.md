@@ -24,6 +24,26 @@ agentcore status   # reports the resources agentcore.json declares
 
 `npm run build` compiles the app, and `npx cdk synth` / `npx cdk diff` work from this directory too.
 
+## Configure a deployment target
+
+An entry in `agentcore/aws-targets.json` can select the physical CloudFormation stack name and the CDK bootstrap qualifier.
+
+```json
+[
+  {
+    "name": "production",
+    "account": "123456789012",
+    "region": "us-east-1",
+    "stackName": "corp-orders-production",
+    "bootstrapQualifier": "corp"
+  }
+]
+```
+
+Each setting is optional. The qualifier selects the CDK version parameter, asset destinations and IAM roles for this target. `stackName` is the full physical name. For an existing deployment use its current name. A new target can have a different name. For a centrally managed bootstrap, use `agentcore deploy --skip-bootstrap`.
+
+When a target uses a custom name or qualifier, build and deploy update an unmodified v1 `bin/cdk.ts` to read those fields. In a customized entry point, keep the construct ID and target tags, pass the target's `stackName` as the stack's physical name and its `bootstrapQualifier` to `DefaultStackSynthesizer`. Migration can use `stackName` when legacy state lacks a name. Its large-template upload still requires a bootstrap stack named `CDKToolkit`.
+
 ## Extending the stack
 
 Add your own AWS resources in `lib/cdk-stack.ts` after the application and wire them to a runtime or harness through the

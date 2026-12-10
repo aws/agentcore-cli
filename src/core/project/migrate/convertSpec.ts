@@ -650,15 +650,14 @@ function pinDeployedNames(
 }
 
 /**
- * v1 validates deployment targets more strictly than v0 (no hyphens in names, no
- * names differing only by case). Target names are part of each target's stack
+ * v1 rejects deployment target names that differ only by case. Target names are part of each target's stack
  * name, so they can't simply be renamed.
  */
 export function convertTargets(raw: unknown): MigrationProblem[] {
   const parsed = AwsDeploymentTargetsSchema.safeParse(raw);
   if (parsed.success) return [];
   return problemsFromZodError(AWS_TARGETS_RELATIVE_PATH, raw, parsed.error).map((problem) =>
-    /name/i.test(problem.path) || /target name/i.test(problem.message)
+    problem.path.endsWith(".name") || /target name/i.test(problem.message)
       ? {
           ...problem,
           message: `${problem.message}. Renaming a target deploys a new stack, so this project can't be migrated as is.`,

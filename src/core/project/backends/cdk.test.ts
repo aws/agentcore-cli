@@ -125,6 +125,7 @@ type AssemblyOptions = {
   resources?: Record<string, unknown>;
   /** A custom CloudFormation stack name for every stack, as a customized CDK app sets. */
   stackName?: string;
+  bootstrapQualifier?: string;
   /** The `agentcore:localImages` metadata every stack's template records. */
   localImages?: Record<string, string>;
 };
@@ -173,6 +174,9 @@ async function writeAssembly(
                   templateFile: stack.templateFile,
                   tags: { "agentcore:target-name": stack.target },
                   ...(options.stackName && { stackName: options.stackName }),
+                  ...(options.bootstrapQualifier && {
+                    bootstrapStackVersionSsmParameter: `/cdk-bootstrap/${options.bootstrapQualifier}/version`,
+                  }),
                 },
               },
             ],
@@ -927,6 +931,77 @@ describe("CdkBackend.build", () => {
 });
 
 describe("CdkBackend.deploy", () => {
+  test("uses the synthesized target qualifier when creating a missing bootstrap", async () => {
+    const input = await project();
+    await writeAssembly(input, [TARGET.name], { bootstrapQualifier: "corp" });
+    const subject = harness({ bootstrap: { kind: "absent" } });
+    await collectDeploy(
+      subject.backend.deploy(
+        input,
+        deployInput({ target: { ...TARGET, bootstrapQualifier: "corp" } }),
+      ),
+    );
+    expect(subject.runs[0]?.operation).toMatchObject({ kind: "bootstrap", qualifier: "corp" });
+  });
+
+  test("updates a custom-named stack and refuses to switch back to a different stack on redeploy", async () => {
+    const input = await project();
+    const stackName = "corp-orders";
+    const stackArn = STACK_ARN.replace("AgentCore-example-default", stackName);
+    const options = deployInput({ target: { ...TARGET, stackName }, skipBootstrap: true });
+    await writeAssembly(input, [TARGET.name], { stackName });
+    const first = harness({ describedStack: null, stackArn });
+    await collectDeploy(first.backend.deploy(input, options));
+    const deployed = harness({
+      stackArn,
+      describedStack: {
+        StackId: stackArn,
+        StackName: stackName,
+        StackStatus: "CREATE_COMPLETE",
+        CreationTime: new Date(0),
+      },
+    });
+    await collectDeploy(deployed.backend.deploy(input, options));
+    expect(deployed.runs.map((call) => call.operation.kind)).toEqual(["deploy"]);
+    await writeAssembly(input, [TARGET.name]);
+    await expect(collectDeploy(deployed.backend.deploy(input, deployInput()))).rejects.toThrow(
+      "is bound to CloudFormation stack 'corp-orders'",
+    );
+    expect(deployed.runs).toHaveLength(1);
+  });
+
+  test("rejects redirecting a recorded target before provisioning", async () => {
+    const input = await project();
+    await updateTargetState(json, input.rootPath, TARGET.name, { stackArn: STACK_ARN });
+    const subject = harness();
+    const options = deployInput({ target: { ...TARGET, stackName: "corp-different" } });
+    await expect(collectDeploy(subject.backend.deploy(input, options))).rejects.toThrow(
+      "is bound to CloudFormation stack",
+    );
+    expect(subject.runs).toEqual([]);
+  });
+
+  test("rejects an existing custom-named stack owned by a different project", async () => {
+    const input = await project();
+    const subject = harness({
+      describedStack: {
+        StackName: "corp-orders",
+        StackStatus: "CREATE_COMPLETE",
+        CreationTime: new Date(0),
+        Tags: [{ Key: "agentcore:project-name", Value: "another-project" }],
+      },
+    });
+    await expect(
+      collectDeploy(
+        subject.backend.deploy(
+          input,
+          deployInput({ target: { ...TARGET, stackName: "corp-orders" } }),
+        ),
+      ),
+    ).rejects.toThrow("already exists");
+    expect(subject.runs).toEqual([]);
+  });
+
   test.each(["build", "deploy"] as const)(
     "%s resolves a relative CDK_DOCKER against the current directory",
     async (operation) => {
