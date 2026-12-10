@@ -2,7 +2,7 @@
 
 # AgentCore CLI command reference
 
-This reference was generated from `agentcore --help` for version `1.6.0`.
+This reference was generated from `agentcore --help` for version `1.7.0`.
 
 ## Table of contents
 
@@ -338,12 +338,14 @@ add a Runtime to the current project
 - `--network-mode <network-mode>`: network mode for the Runtime environment (PUBLIC or VPC)
 - `--network-config <network-config>`: VPC network configuration (JSON)
 - `--platform-version <platform-version>`: Runtime platform version: V1 or V2. If unset, the service picks the version for your account
+- `--cpu-configurations <cpu-configurations>`: CPU configurations (JSON array); each entry has an architecture: ARM64 (default) or X86\_64 (requires V2)
 - `--lifecycle-configuration <lifecycle-configuration>`: session idle timeout and instance lifetime configuration (JSON)
 - `--resource-configurations <resource-configurations>`: committed per-session memory baseline, e.g. [{"minimumMemoryInMiB":4096}] (JSON, V2 only)
 - `--hooks-configuration <hooks-configuration>`: lifecycle hooks, e.g. a build warmup hook (JSON, V2 only)
 - `--filesystem-configurations <filesystem-configurations>`: filesystem mount configurations (JSON); EFS and S3 Files access-point mounts use VPC, or --network-mode PUBLIC with --platform-version V2 (Preview, commercial Regions only)
 - `--role-arn <role-arn>`: IAM role ARN that provides permissions for the Runtime
 - `--additional-policies <additional-policies...>`: additional IAM policy ARNs or policy document paths for the execution role
+- `--workload-identity-template-arn <workload-identity-template-arn>`: IAM workload identity template ARN the Runtime's agents attest against; can be replaced after deploy but not removed
 - `--authorizer-type <authorizer-type>`: inbound authorizer type (AWS\_IAM or CUSTOM\_JWT)
 - `--authorizer-configuration <authorizer-configuration>`: inbound authorizer configuration (JSON)
 - `--request-header-allowlist <request-header-allowlist...>`: request headers to pass through to the Runtime
