@@ -2,7 +2,11 @@ import { createInterface } from "node:readline/promises";
 import z from "zod";
 import { enclosingProjectRoot, isV0Project } from "../../../core/project/fsUtils";
 import { declaresNothingDeployable } from "../../../core/project/spec";
-import { runV0Deploy, type V0DeployRunner } from "../../../core/project/legacy/deploy";
+import {
+  runV0Deploy,
+  readV0DeployTarget,
+  type V0DeployRunner,
+} from "../../../core/project/legacy/deploy";
 import { assertNoPendingMigration } from "../../../core/project/migrate/journal";
 import {
   LegacyDeployError,
@@ -262,9 +266,10 @@ async function delegateV0Deploy(
   input: Parameters<V0DeployRunner>[0],
   skipBootstrap: boolean,
 ): Promise<void> {
+  const savedTarget = await readV0DeployTarget(input);
   // Unlike --region, this can't be dropped with a warning: v0 has no such option
   // and auto-bootstraps under --yes, the very mutation the flag forbids.
-  if (skipBootstrap) {
+  if (skipBootstrap || savedTarget?.skipBootstrap === true) {
     throw new ProjectStateError(
       "--skip-bootstrap isn't available for v0 projects. " +
         "Run `agentcore migrate` to use it with the v1 deploy.",

@@ -50,3 +50,9 @@ emits a synth-time warning listing the permissions that were not attached, and t
 
 `agentcore status` reports only the resources `agentcore.json` declares; resources you add here are visible
 through CloudFormation (`aws cloudformation describe-stack-resources`).
+
+## Use an externally managed CDK bootstrap
+
+If the target account is already bootstrapped by your organization, set `"skipBootstrap": true` on that target in `agentcore/aws-targets.json`. CLI deploy, TUI deploy, and harness dev then skip the bootstrap probe and creation step. CDK still checks the bootstrap version during deployment.
+
+For a single run, pass `--skip-bootstrap` to `agentcore deploy` or `agentcore dev --agent <harness>`.

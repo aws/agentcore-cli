@@ -15,6 +15,19 @@ const target = {
 } as const;
 
 describe("AWS deployment targets", () => {
+  test("keeps a target's external bootstrap choice and rejects a string in its place", () => {
+    const target = {
+      name: "prod",
+      account: "111122223333",
+      region: "us-east-1",
+      skipBootstrap: true,
+    };
+    expect(AwsDeploymentTargetsSchema.parse([target])).toEqual([target]);
+    expect(
+      AwsDeploymentTargetsSchema.safeParse([{ ...target, skipBootstrap: "false" }]).success,
+    ).toBe(false);
+  });
+
   test("accepts the scaffolded target shape", () => {
     expect(AwsDeploymentTargetSchema.parse(target)).toEqual(target);
     expect(AwsDeploymentTargetsSchema.parse([target])).toEqual([target]);
