@@ -32,6 +32,7 @@ export const AwsAccountIdSchema = z
 
 export const AwsDeploymentTargetSchema = z.object({
   name: DeploymentTargetNameSchema,
+  skipBootstrap: z.boolean().optional(),
   description: z.string().max(256).optional(),
   account: AwsAccountIdSchema,
   region: AgentCoreRegionSchema,

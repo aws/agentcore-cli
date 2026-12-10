@@ -102,7 +102,11 @@ function DeployConfirm({
     <ConfirmAction
       breadcrumb={BREADCRUMB}
       description={DESCRIPTION}
-      rows={{ project: project.name, target: targetName }}
+      rows={{
+        project: project.name,
+        target: targetName,
+        ...(target?.skipBootstrap && { bootstrap: "externally managed" }),
+      }}
       trigger={
         teardown
           ? { kind: "confirm", message: teardownQuestion(project.name, target) }
@@ -115,6 +119,7 @@ function DeployConfirm({
         const globalConfig = await ctx.value(GlobalConfigAccessorKey)?.get();
         const result = yield* core.projectManager.deploy(project, {
           target: targetName,
+          skipBootstrap: target?.skipBootstrap,
           region,
           confirmTeardown: async () => teardown,
           transactionSearch: globalConfig?.transactionSearch,

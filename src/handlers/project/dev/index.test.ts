@@ -1068,6 +1068,16 @@ async function inspectorRequest({
 }
 
 describe("project dev harnesses", () => {
+  test("forwards --skip-bootstrap only to a harness deployment", async () => {
+    const subject = harness({ project: harnessProject() });
+    await subject.route(["--skip-bootstrap"]);
+    expect(subject.deployments[0]?.input.skipBootstrap).toBe(true);
+    const local = harness();
+    await expect(local.route(["--skip-bootstrap"])).rejects.toThrow(
+      "--skip-bootstrap does not apply to runtime dev",
+    );
+  });
+
   test("a v0 harness project uses the v0 deployer before continuing in v1 dev", async () => {
     const configuredProject = harnessProject();
     configuredProject.legacy = {
