@@ -1,11 +1,10 @@
 import { describe, expect, test } from "vitest";
-import { CloudFormationClient, paginateListStackResources } from "@aws-sdk/client-cloudformation";
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { cp, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import z from "zod";
 import { E2E_PREFIX, TAGS } from "../constants";
 import { CliRunner, parseResult, type RunResult } from "../helpers/run";
@@ -960,23 +959,20 @@ describe.skipIf(!BOX_ON_PATH)(
 );
 
 /**
- * The resource types of the stack that `projectDir` deployed to its one deployment target: the
- * stack `AgentCore-<project>-<target>`, in the target's region.
+ * The resource types of the stack that `projectDir` last deployed, from the template that deploy
+ * synthesized into agentcore/cdk/cdk.out.
  */
 async function stackResourceTypes(projectDir: string): Promise<string[]> {
-  const targets = JSON.parse(
-    await readFile(join(projectDir, "agentcore", "aws-targets.json"), "utf8"),
-  ) as { name: string; region: string }[];
-  expect(targets).toHaveLength(1);
-  const [target] = targets as [{ name: string; region: string }];
-  const client = new CloudFormationClient({ region: target.region });
+  const cdkOut = join(projectDir, "agentcore", "cdk", "cdk.out");
+  const templates = (await readdir(cdkOut)).filter((file) => file.endsWith(".template.json"));
+  expect(templates.length).toBeGreaterThan(0);
   const types: string[] = [];
-  for await (const page of paginateListStackResources(
-    { client },
-    { StackName: `AgentCore-${basename(projectDir)}-${target.name}` },
-  )) {
-    for (const resource of page.StackResourceSummaries ?? []) {
-      if (resource.ResourceType) types.push(resource.ResourceType);
+  for (const file of templates) {
+    const template = JSON.parse(await readFile(join(cdkOut, file), "utf-8")) as {
+      Resources?: Record<string, { Type?: string }>;
+    };
+    for (const resource of Object.values(template.Resources ?? {})) {
+      if (resource.Type) types.push(resource.Type);
     }
   }
   return types;
