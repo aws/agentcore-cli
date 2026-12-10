@@ -136,7 +136,7 @@ Before finishing a change run `bun test`, `bun run typecheck`, `bun run lint:che
 - Errors: throw `AgentCoreCLIError` subclasses (`src/errors/`), which carry `source`
   (user/service/internal), `exitCode`, and `meta` for logging and telemetry.
   `AgentCoreCLIError.fromError` maps Commander errors to exit code 2 and SDK 4xx to user errors.
-  `SilentCLIError` (`src/errors/errors.tsx`) is the one to throw when the command has already
+  `SilentCLIError` (`src/errors/errors.ts`) is the one to throw when the command has already
   written its own output and only needs to carry an exit code — a remote command's exit status, for
   instance — so the root handler does not print a second message over it.
   Error text is asserted behaviour: when you refactor an error path, keep everything the old
