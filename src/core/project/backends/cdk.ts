@@ -44,6 +44,7 @@ import { localImageBuilds } from "./cdk/localImages";
 import { resolveCdkDockerExecutable } from "../../dev/containerTool";
 import { syncCdkDependencies } from "./cdk/dependencies";
 import { declaresNothingDeployable } from "../spec";
+import { prepareTargetSettings } from "./cdk/targetSettings";
 import { defaultSource, type AssetSource } from "../source";
 import {
   createLineSplitter,
@@ -93,6 +94,7 @@ import {
   type StackArtifact,
 } from "./cdk/assembly";
 import {
+  boundStackName,
   readDeployedState,
   removeTargetState,
   stackReferenceOf,
@@ -338,7 +340,8 @@ export class CdkBackend implements ProjectBackend {
     const readBootstrapStack = bootstrapStackReader(readStack);
     this.bootstrap =
       config.bootstrap ??
-      ((region, credentials) => probeBootstrap(region, credentials, readBootstrapStack));
+      ((region, credentials, qualifier) =>
+        probeBootstrap(region, credentials, readBootstrapStack, qualifier));
     this.enableTransactionSearch = config.enableTransactionSearch;
     this.resolveAccount = config.resolveAccount ?? resolveAwsAccount;
     this.loadBootstrapTemplate = config.loadBootstrapTemplate ?? loadBootstrapTemplate;
@@ -452,6 +455,7 @@ export class CdkBackend implements ProjectBackend {
     project: Project,
     input: BuildProjectInput & BuildBackendInput,
   ): AsyncGenerator<ProjectEvent, void> {
+    const configuredTargets = await prepareTargetSettings(project.rootPath, this.json, this.source);
     yield* this.ensureCdkDependencies(project, input);
     const { builds, local } = resolveWorkloads(project);
     // An older CDK package would silently drop settings it does not know.
@@ -464,6 +468,9 @@ export class CdkBackend implements ProjectBackend {
       },
     );
     yield* this.synthesize(project, true, builds, input.boxNetworks);
+    for (const target of configuredTargets) {
+      await stackArtifactForTarget(this.json, this.assemblyDirectory(project), target.name, target);
+    }
     yield* this.buildLocalImages(project, builds, local);
   }
 
@@ -567,6 +574,39 @@ export class CdkBackend implements ProjectBackend {
       : resolveWorkloads(project);
     const state = await readDeployedState(this.json, project.rootPath);
     const deployedState = state.targets[target.name];
+    const boundName = boundStackName(deployedState, target.account, target.region);
+    const assertSameStack = (name: string) => {
+      if (boundName && name !== boundName) {
+        throw new ProjectStateError(
+          `Target '${target.name}' is bound to CloudFormation stack '${boundName}', but its configured stack name resolves to '${name}'. ` +
+            `Set stackName to '${boundName}' to update the existing stack, or use a new target for a separate deployment.`,
+        );
+      }
+    };
+    if (target.stackName) {
+      assertSameStack(target.stackName);
+      const existing = await this.describeStack(target.region, credentials, target.stackName);
+      const recordedStack = deployedState?.stackArn
+        ? existing?.StackId === deployedState.stackArn
+        : boundName === target.stackName;
+      if (
+        existing &&
+        !recordedStack &&
+        !(
+          existing.Tags?.some(
+            (tag) => tag.Key === "agentcore:project-name" && tag.Value === project.name,
+          ) &&
+          existing.Tags?.some(
+            (tag) => tag.Key === "agentcore:target-name" && tag.Value === target.name,
+          )
+        )
+      ) {
+        throw new ProjectStateError(
+          `CloudFormation stack '${target.stackName}' already exists and is not tagged for project '${project.name}' and target '${target.name}'. Choose a different stackName.`,
+        );
+      }
+    }
+    await prepareTargetSettings(project.rootPath, this.json, this.source);
     // CDK builds and publishes ContainerLocal images with CDK_DOCKER and the
     // BUILDX_BUILDER chosen here, so the check runs on that same builder.
     let containerExecutable: string | undefined;
@@ -663,7 +703,13 @@ export class CdkBackend implements ProjectBackend {
     // The CDK features were checked before provisioning, above.
     yield* this.synthesize(project, false, builds, input.boxNetworks);
     const assemblyDirectory = this.assemblyDirectory(project);
-    const artifact = await stackArtifactForTarget(this.json, assemblyDirectory, target.name);
+    const artifact = await stackArtifactForTarget(
+      this.json,
+      assemblyDirectory,
+      target.name,
+      target,
+    );
+    if (deployedState?.resources?.stackName) assertSameStack(artifact.stackName);
     // Checked against the stack this deploy is about to update, before teardown
     // detection, bootstrap, or the deploy itself touch it.
     let deployedTemplate: DeployedTemplate | undefined;
@@ -738,7 +784,7 @@ export class CdkBackend implements ProjectBackend {
     // its own name, so the probe would miss it and bootstrapping would collide
     // with the resources it already owns. CDK's own version check still runs.
     if (!input.skipBootstrap) {
-      const bootstrap = await this.bootstrap(target.region, credentials);
+      const bootstrap = await this.bootstrap(target.region, credentials, target.bootstrapQualifier);
       this.logger
         .child({
           account: target.account,
@@ -757,6 +803,7 @@ export class CdkBackend implements ProjectBackend {
             {
               kind: "bootstrap",
               environments: [environment],
+              ...(target.bootstrapQualifier && { qualifier: target.bootstrapQualifier }),
               ...(template && { templateFile: template.path }),
             },
             options,
@@ -787,7 +834,10 @@ export class CdkBackend implements ProjectBackend {
     // another's recorded state.
     await updateTargetState(this.json, project.rootPath, target.name, {
       stackArn,
-      resources: { bmaSession: undefined },
+      resources: {
+        bmaSession: undefined,
+        ...(target.stackName && { stackName: target.stackName }),
+      },
     });
 
     const bmaRuntimes = project.spec.runtimes.filter(

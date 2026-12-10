@@ -92,6 +92,25 @@ export function stackReferenceOf(state: TargetState | undefined): string | undef
   return state?.stackArn ?? state?.resources?.stackName;
 }
 
+/** The physical binding in this environment, including state written before stack ARNs were recorded. */
+export function boundStackName(
+  state: TargetState | undefined,
+  account: string,
+  region: string,
+): string | undefined {
+  if (!state?.stackArn) return state?.resources?.stackName;
+  const [, , service, boundRegion, boundAccount, resource] = state.stackArn.split(":");
+  if (
+    service === "cloudformation" &&
+    boundRegion === region &&
+    boundAccount === account &&
+    resource?.startsWith("stack/")
+  ) {
+    return resource.split("/")[1];
+  }
+  return undefined;
+}
+
 function statePathFor(projectRoot: string): string {
   return join(projectRoot, DEPLOYED_STATE_RELATIVE_PATH);
 }

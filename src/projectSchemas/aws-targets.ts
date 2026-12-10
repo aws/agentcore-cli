@@ -35,6 +35,15 @@ export const AwsDeploymentTargetSchema = z.object({
   description: z.string().max(256).optional(),
   account: AwsAccountIdSchema,
   region: AgentCoreRegionSchema,
+  stackName: z
+    .string()
+    .max(128)
+    .regex(/^[A-Za-z][A-Za-z0-9-]*$/, "Invalid CloudFormation stack name")
+    .optional(),
+  bootstrapQualifier: z
+    .string()
+    .regex(/^[A-Za-z0-9_-]{1,10}$/, "Invalid CDK bootstrap qualifier")
+    .optional(),
 });
 
 export type AwsDeploymentTarget = z.infer<typeof AwsDeploymentTargetSchema>;
