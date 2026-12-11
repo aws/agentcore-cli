@@ -2,7 +2,8 @@
 
 /**
  Pins box to a published GitHub release, in src/core/project/backends/boxRelease.json: the Linux
- arm64 build that ships to AgentCore Runtime, and the macOS arm64 build that the e2e workflow
+ arm64 build that ships to AgentCore Runtime, the Linux x86-64 build that `agentcore dev` puts in
+ a container image on an x86-64 machine, and the macOS arm64 build that the e2e workflow
  installs on its macOS runner. It reads the release's SHA256SUMS.txt, so the file changes only to a
  version whose archives are published. It imports nothing from src/.
 
@@ -24,6 +25,7 @@ const FILE = join(
   "boxRelease.json",
 );
 const LINUX_TARGET = "aarch64-unknown-linux-gnu";
+const LINUX_X64_TARGET = "x86_64-unknown-linux-gnu";
 const DARWIN_TARGET = "aarch64-apple-darwin";
 
 const { values } = parseArgs({
@@ -77,6 +79,7 @@ const box = {
   repo,
   version,
   linux: await pin(repo, version, LINUX_TARGET),
+  linuxX64: await pin(repo, version, LINUX_X64_TARGET),
   darwin: darwinVersion === version ? darwin : { version: darwinVersion, ...darwin },
 };
 
