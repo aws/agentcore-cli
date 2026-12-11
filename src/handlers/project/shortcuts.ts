@@ -253,6 +253,18 @@ export const RUNTIME_TEMPLATE_SHORTCUTS = {
     supportsModelProviderOverride: false,
     runtimeVersion: "NODE_22",
   },
+  "agent-typescript-mastra": {
+    runtimeName: "agent_typescript_mastra",
+    description: "Mastra agent in TypeScript, Bedrock or another model provider",
+    build: "CodeZip",
+    language: "TypeScript",
+    framework: "mastra",
+    modelProvider: "Bedrock",
+    includesMemory: false,
+    box: false,
+    supportsModelProviderOverride: true,
+    runtimeVersion: "NODE_22",
+  },
   [BMA_TEMPLATE_NAME]: {
     runtimeName: "environment_python_bma",
     description: "Execution environment for Bedrock Managed Agents",
@@ -299,8 +311,9 @@ const FRAMEWORK_ORDER: Record<ScaffoldRuntimeInput["framework"], number> = {
   strands: 0,
   langchain: 1,
   vercelai: 2,
-  bma: 3,
-  none: 4,
+  mastra: 3,
+  bma: 4,
+  none: 5,
 };
 const BUILD_ORDER: Record<ScaffoldRuntimeInput["build"], number> = {
   CodeZip: 0,

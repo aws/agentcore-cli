@@ -30,6 +30,8 @@ const RESERVED_PROJECT_NAMES: readonly string[] = [
   "aguiprotocol",
   "vercelai",
   "aisdk",
+  "mastra",
+  "mastracore",
   "httpx",
   "pytest",
   "pytestasyncio",

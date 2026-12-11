@@ -72,7 +72,8 @@ agentcore create --name MyAgent --template agent-python-strands
 `agentcore create --template` scaffolds the template with its default model provider (Amazon
 Bedrock for the model-backed templates). To use another provider, run `agentcore create` with no
 flags: for templates that take a model provider (`agent-python-strands` and its `-container`
-variant, `a2a-python-strands`, `agui-python-strands`, `agent-typescript-strands`) the wizard asks
+variant, `a2a-python-strands`, `agui-python-strands`, `agent-typescript-strands`,
+`agent-typescript-mastra`) the wizard asks
 for the provider (Amazon Bedrock, Anthropic, OpenAI, an OpenAI-compatible endpoint, Gemini, or
 LiteLLM, which is Python-only), the model id, and an API-key file. The API key is kept in
 `agentcore/.env.local` and provisioned as an AgentCore Identity credential on deploy. For a Box

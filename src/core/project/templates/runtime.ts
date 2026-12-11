@@ -406,6 +406,42 @@ const getTemplateResolvers = (assetSource: AssetSource, templateRenderer: Templa
       spec: { runtimes: [{ ...buildRuntimeSpec(input), protocol: "HTTP" as const }] },
     };
   },
+  [buildResolverKey("mastra", "TypeScript", "HTTP")]: async (input: RuntimeResourceConfig) => {
+    if (input.protocol !== undefined && input.protocol !== "HTTP")
+      throw new InputValidationError("the agent-typescript-mastra template only supports HTTP");
+    const modelScaffold = resolveModelProviderScaffold(input);
+    const modelProvider = input.scaffoldRuntimeInput.modelProvider ?? "Bedrock";
+    const context = {
+      name: toNpmPackageName(input.name),
+      runtimeName: input.name,
+      modelProvider,
+      modelId: renderedModelId(input.scaffoldRuntimeInput),
+      apiBase: input.scaffoldRuntimeInput.apiBase,
+      ...modelScaffold.templateRenderContext,
+    };
+    const tree = await FsTreeNode.fromAssetSource(
+      { assetSource },
+      { assetDir: "templates/agent-typescript-mastra" },
+      {
+        rootDirName: input.name,
+        transformContent: (raw) => templateRenderer.render(raw, context),
+        filter: (name) => {
+          // The identity-backed key module only exists for API-key providers.
+          if (name === "apiKey.ts")
+            return modelScaffold.templateRenderContext.identityProviders.length > 0;
+          return true;
+        },
+      },
+    );
+    return {
+      tree,
+      spec: mergeSpecEntries([
+        { runtimes: [{ ...buildRuntimeSpec(input), protocol: "HTTP" as const }] },
+        modelScaffold.spec,
+      ]),
+      ...(modelScaffold.envEntries.length > 0 && { envEntries: modelScaffold.envEntries }),
+    };
+  },
   [buildResolverKey("bma", "Python", "HTTP")]: async (input: RuntimeResourceConfig) => {
     const tree = await FsTreeNode.fromAssetSource(
       { assetSource },

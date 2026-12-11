@@ -90,7 +90,7 @@ export const ScaffoldRuntimeInputSchema = z
     runtimeName: AgentNameSchema,
     build: BuildTypeSchema,
     language: z.enum(["Python", "TypeScript"]),
-    framework: z.enum(["strands", "langchain", "vercelai", "bma", "none"]),
+    framework: z.enum(["strands", "langchain", "vercelai", "mastra", "bma", "none"]),
     protocol: ProtocolModeSchema.optional(),
     modelProvider: ModelProviderSchema.optional(),
     modelId: z.string().min(1).optional(),

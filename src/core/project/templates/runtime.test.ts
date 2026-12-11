@@ -12,6 +12,7 @@ import { prepareRuntimes } from "../runtimeBuild";
 import { importScaffoldRuntimeInput } from "../../../handlers/project/importBedrockAgent";
 import type { ModelProvider } from "../../../handlers/project/types";
 import { credentialEnvVarName } from "../../../projectSchemas/credential";
+import { DEFAULT_MODEL_IDS } from "../../../projectSchemas/runtime";
 import { readEnvFile } from "../../../io/envFile";
 import { parse } from "smol-toml";
 import { renderBoxProfile } from "./boxProfile";
@@ -222,6 +223,7 @@ describe("runtime templates", () => {
     ["agent-python-minimal", []],
     ["agent-python-langchain", []],
     ["agent-typescript-vercel", []],
+    ["agent-typescript-mastra", []],
     ["mcp-python-fastmcp", []],
     ["agui-python-strands", ["SEMANTIC", "EPISODIC"]],
     ["environment-python-bma", []],
@@ -269,6 +271,7 @@ describe("runtime templates", () => {
   test.each<[RuntimeTemplateShortcutName, string]>([
     ["agent-typescript-strands", "main.ts"],
     ["agent-typescript-vercel", "main.ts"],
+    ["agent-typescript-mastra", "main.ts"],
   ])("%s scaffolds a TypeScript runtime", async (template, file) => {
     const { runtime, appDir } = await addTemplate("my_agent", template);
     expect(runtime).toMatchObject({
@@ -278,6 +281,88 @@ describe("runtime templates", () => {
       protocol: "HTTP",
     });
     expect(await Bun.file(join(appDir, file)).exists()).toBe(true);
+  });
+
+  test("agent-typescript-mastra defaults to Bedrock without the identity module", async () => {
+    const { spec, appDir } = await addTemplate("my_agent", "agent-typescript-mastra");
+    expect(spec.credentials ?? []).toEqual([]);
+    expect(await Bun.file(join(appDir, "model", "apiKey.ts")).exists()).toBe(false);
+    const loadModel = await Bun.file(join(appDir, "model", "load.ts")).text();
+    expect(loadModel).toContain("from '@ai-sdk/amazon-bedrock'");
+    expect(loadModel).toContain(`'${DEFAULT_MODEL_IDS.Bedrock}'`);
+    expect(loadModel).not.toContain("getApiKey");
+    const pkg = await Bun.file(join(appDir, "package.json")).json();
+    expect(Object.keys(pkg.dependencies)).toEqual([
+      "@ai-sdk/amazon-bedrock",
+      "@aws-sdk/credential-providers",
+      "@mastra/core",
+      "ai",
+      "bedrock-agentcore",
+      "tsx",
+      "zod",
+    ]);
+  });
+
+  test.each<[ModelProvider, string, string, string]>([
+    ["Anthropic", "@ai-sdk/anthropic", "createAnthropic", DEFAULT_MODEL_IDS.Anthropic],
+    ["OpenAI", "@ai-sdk/openai", "createOpenAI", DEFAULT_MODEL_IDS.OpenAI],
+    ["Gemini", "@ai-sdk/google", "createGoogleGenerativeAI", DEFAULT_MODEL_IDS.Gemini],
+  ])(
+    "agent-typescript-mastra with %s renders its AI SDK provider and identity key module",
+    async (provider, dep, factory, defaultModelId) => {
+      const { projectRoot, spec, appDir } = await addTemplate(
+        "my_agent",
+        "agent-typescript-mastra",
+        {
+          model: { modelProvider: provider, apiKey: "test-api-key" },
+        },
+      );
+      const credentialName = `my_agent${provider}ApiKey`;
+      expect(spec.credentials).toContainEqual({
+        authorizerType: "ApiKeyCredentialProvider",
+        name: credentialName,
+      });
+      expect(await Bun.file(join(appDir, "model", "apiKey.ts")).exists()).toBe(true);
+      const loadModel = await Bun.file(join(appDir, "model", "load.ts")).text();
+      expect(loadModel).toContain(`from '${dep}'`);
+      expect(loadModel).toContain(factory);
+      expect(loadModel).toContain(`'${defaultModelId}'`);
+      const pkg = await Bun.file(join(appDir, "package.json")).json();
+      expect(Object.keys(pkg.dependencies)).toEqual([
+        dep,
+        "@mastra/core",
+        "ai",
+        "bedrock-agentcore",
+        "tsx",
+        "zod",
+      ]);
+      const envPath = join(projectRoot, "agentcore", ".env.local");
+      expect((await readEnvFile(envPath))[credentialEnvVarName(credentialName)]).toBe(
+        "test-api-key",
+      );
+    },
+  );
+
+  test("agent-typescript-mastra with OpenAICompatible configures baseURL and chat endpoint", async () => {
+    const { spec, runtime, appDir } = await addTemplate("ds_agent", "agent-typescript-mastra", {
+      model: {
+        modelProvider: "OpenAICompatible",
+        modelId: "deepseek-chat",
+        apiKey: "sk-ds",
+        apiBase: "https://api.deepseek.com/v1",
+      },
+    });
+    expect(runtime.modelProvider).toBe("OpenAICompatible");
+    expect(spec.credentials).toContainEqual({
+      authorizerType: "ApiKeyCredentialProvider",
+      name: "ds_agentOpenAICompatibleApiKey",
+    });
+    expect(await Bun.file(join(appDir, "model", "apiKey.ts")).exists()).toBe(true);
+    const loadModel = await Bun.file(join(appDir, "model", "load.ts")).text();
+    expect(loadModel).toContain("baseURL: 'https://api.deepseek.com/v1'");
+    expect(loadModel).toContain("openai.chat('deepseek-chat')");
+    const pkg = await Bun.file(join(appDir, "package.json")).json();
+    expect(pkg.dependencies["@ai-sdk/openai"]).toBeDefined();
   });
 
   test("escapes quotes in the model id in the scaffolded model code", async () => {

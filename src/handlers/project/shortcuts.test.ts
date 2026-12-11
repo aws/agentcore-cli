@@ -27,6 +27,7 @@ describe("template order", () => {
       "agent-python-minimal-box",
       "agent-typescript-strands",
       "agent-typescript-vercel",
+      "agent-typescript-mastra",
       "a2a-python-strands",
       "a2a-python-strands-box",
       "agui-python-strands",
