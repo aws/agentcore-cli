@@ -106,6 +106,14 @@ describe("gateway custom validation", () => {
     });
     expect(result.success).toBe(false);
   });
+  it.each([
+    ["an inline file", { inline: { path: "openapi.json" } }],
+    ["an S3 object", { s3: { uri: "s3://bucket/openapi.json" } }],
+  ])("accepts an optional schemaSource from %s on httpRuntime targets", (_label, schemaSource) => {
+    const target = { name: "http", targetType: "httpRuntime", httpRuntime: { runtime: "agent" } };
+    expect(targetIssues(target)).toBeUndefined();
+    expect(targetIssues({ ...target, schemaSource })).toBeUndefined();
+  });
   it("rejects unrelated configuration fields on otherwise valid targets", () => {
     const apiGateway = {
       restApiId: "api",

@@ -314,7 +314,7 @@ const ALLOWED_TARGET_CONFIGURATION_FIELDS: Record<
   smithyModel: ["schemaSource"],
   apiGateway: ["apiGateway", "outboundAuth"],
   lambdaFunctionArn: ["lambdaFunctionArn"],
-  httpRuntime: ["httpRuntime", "outboundAuth"],
+  httpRuntime: ["httpRuntime", "schemaSource", "outboundAuth"],
   connector: ["connectorId", "configurations"],
   passthrough: ["passthrough", "outboundAuth"],
 };
