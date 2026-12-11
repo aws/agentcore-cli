@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { parse } from "smol-toml";
 import {
   resolveRuntimeTemplateShortcut,
@@ -14,6 +17,7 @@ import {
   AWS_METADATA_RULE_IDS,
   boxProfileWarnings,
   boxStartFolder,
+  boxUvSyncEnv,
   hasBoxProfile,
   renderAgentCoreCodeZipPack,
   renderAgentCorePack,
@@ -83,6 +87,34 @@ const UVICORN = [
   "--port",
   "8081",
 ];
+
+describe("boxUvSyncEnv", () => {
+  test("installs uv's Pythons under the real home when the home is a symbolic link", () => {
+    // As on a Cloud Desktop, where /home/<user> links to /local/home/<user>. Box resolves
+    // ${{ home }} and shows the box only the real path, so the venv must link to that one.
+    const scratch = realpathSync(mkdtempSync(join(tmpdir(), "box-uv-home-")));
+    try {
+      const real = join(scratch, "local", "home", "user");
+      mkdirSync(real, { recursive: true });
+      const link = join(scratch, "home-user");
+      symlinkSync(real, link);
+
+      expect(boxUvSyncEnv(link)).toEqual({
+        UV_MANAGED_PYTHON: "1",
+        UV_PYTHON_INSTALL_DIR: join(real, ".local", "share", "uv", "python"),
+      });
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  });
+
+  test("keeps a home that cannot be resolved as given", () => {
+    expect(boxUvSyncEnv("/no/such/home")).toEqual({
+      UV_MANAGED_PYTHON: "1",
+      UV_PYTHON_INSTALL_DIR: join("/no/such/home", ".local", "share", "uv", "python"),
+    });
+  });
+});
 
 describe("renderBoxProfile", () => {
   test("runs the Strands agent from the project's venv, reached through ingress", () => {
