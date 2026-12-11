@@ -912,7 +912,7 @@ describe.skipIf(!BOX_ON_PATH)(
 // keeps the runtime's network interfaces for up to 8 hours; e2eTest/setup.ts deletes it later.
 describe.skipIf(!BOX_ON_PATH)(
   "private-VPC containment on AgentCore Runtime for a Strands Box template",
-  { tags: [TAGS.BOX] },
+  { tags: [TAGS.BOX, TAGS.PRIVATE_VPC] },
   () => {
     const cli = new CliRunner();
     const strands = BOX_TEMPLATES.find((t) => t.template === "agent-python-strands-box");
