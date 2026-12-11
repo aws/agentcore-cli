@@ -530,6 +530,20 @@ type ProjectManagerConfig = {
   resolveAccount?: (region: string) => Promise<string>;
 };
 
+type ChinaAddScope =
+  | { kind: "commercial" }
+  | { kind: "china-only" }
+  | { kind: "mixed"; chinaTargets: AwsDeploymentTarget[] };
+
+function formatChinaTargets(targets: readonly AwsDeploymentTarget[]): string {
+  return targets.map((target) => `'${target.name}' (${target.region})`).join(", ");
+}
+
+function mixedChinaWarning(targets: readonly AwsDeploymentTarget[], reason: string): string {
+  const plural = targets.length === 1 ? "" : "s";
+  return `Cannot deploy to China target${plural} ${formatChinaTargets(targets)}: ${reason}`;
+}
+
 /**
  * An implementation of {@link ProjectManager} that relies on the local file system to manage projects.
  */
@@ -725,14 +739,27 @@ export class FsProjectManager implements ProjectManager {
   }
 
   /**
-   * Whether `add`-time China (aws-cn) restrictions apply: a deployment target
-   * is in a China region, or no target exists yet and the CLI's resolved region
-   * (what deploy would make the default target) is one. See {@link AddResourceOptions}.
+   * Classifies `add`-time China (aws-cn) enforcement for the project:
+   * - `china-only`: all targets are in China, or no targets exist yet and the
+   *   CLI's resolved region is in China (refuses China-unsupported additions).
+   * - `mixed`: both China and non-China targets exist (allows commercial-only
+   *   additions with warnings naming the China targets; `deploy` enforces per target).
+   * - `commercial`: no China targets (and, when no target exists yet, a non-China region).
    */
-  private async isChinaProject(project: Project, region: string | undefined): Promise<boolean> {
+  private async chinaAddScope(
+    project: Project,
+    region: string | undefined,
+  ): Promise<ChinaAddScope> {
     const targets = await this.listTargets(project);
-    if (targets.length > 0) return targets.some((target) => isChinaRegion(target.region));
-    return region !== undefined && isChinaRegion(region);
+    if (targets.length === 0) {
+      return region !== undefined && isChinaRegion(region)
+        ? { kind: "china-only" }
+        : { kind: "commercial" };
+    }
+    const chinaTargets = targets.filter((target) => isChinaRegion(target.region));
+    if (chinaTargets.length === 0) return { kind: "commercial" };
+    if (chinaTargets.length === targets.length) return { kind: "china-only" };
+    return { kind: "mixed", chinaTargets };
   }
 
   public async *addResource(
@@ -813,47 +840,71 @@ export class FsProjectManager implements ProjectManager {
     const scaffoldedPaths: string[] = [];
     let envFile: EnvLocalFile | undefined;
 
-    // A project with a China (aws-cn) deployment target can only add the
-    // kinds in CN_SUPPORTED_ADD_KINDS (Runtime, Gateway, credential). Runtimes additionally gate on the model provider
-    // — Bedrock/Anthropic/OpenAI/Gemini are unreachable, LiteLLM needs an
-    // explicit model id (its default routes to Bedrock) — and the default
-    // memory is dropped from the scaffold (see MEMORY_STRIPPED_CN_MESSAGE);
-    // provider-free scaffolds (framework "none": minimal, MCP) stay available
-    // as the bring-your-own-implementation path.
-    //
     // Before the first deploy a project has no target, so the resolved region
     // stands in — the same region deploy synthesizes the default target from.
-    // A defined target always wins over the ambient region.
-    if (await this.isChinaProject(project, options.region)) {
+    // A defined target always wins over the ambient region. When a project mixes
+    // China and non-China targets, let commercial-only additions proceed with a
+    // warning naming the China targets; `deploy` still refuses per target.
+    const chinaScope = await this.chinaAddScope(project, options.region);
+    if (chinaScope.kind !== "commercial") {
+      const mixedTargets = chinaScope.kind === "mixed" ? chinaScope.chinaTargets : undefined;
       if (input.resourceType === "harness") {
-        throw new RegionUnsupportedFeatureError(HARNESS_CN_MESSAGE);
-      }
-      if (input.resourceType === "runtime" && hasPublicByoAccessPointMount(input.resourceConfig)) {
-        throw new RegionUnsupportedFeatureError(PUBLIC_BYO_ACCESS_POINT_MOUNTS_CN_MESSAGE);
-      }
-      // One allowlist decides what is refused (CN_SUPPORTED_ADD_KINDS); the
-      // input decides which message: a connector-backed Gateway Target gets
-      // its own, every other blocked kind the generic one.
-      if (!isAddableInChina(chinaAddKind(input))) {
-        throw new RegionUnsupportedFeatureError(
-          input.resourceType === "gateway-target" && input.resourceConfig.targetType === "connector"
-            ? cnConnectorTargetMessage(input.resourceConfig.connectorId)
-            : cnUnsupportedResourceMessage(input.resourceType),
-        );
-      }
-      // A docs-only runtime has no scaffolded code to gate; its code is the user's.
-      if (input.resourceType === "runtime" && !isRuntimeDocsConfig(input.resourceConfig)) {
-        const scaffold = input.resourceConfig.scaffoldRuntimeInput;
-        if (scaffold.framework === "bma") {
-          throw new RegionUnsupportedFeatureError(BMA_CN_MESSAGE);
+        if (!mixedTargets) throw new RegionUnsupportedFeatureError(HARNESS_CN_MESSAGE);
+        yield {
+          type: "warning",
+          message: mixedChinaWarning(
+            mixedTargets,
+            "Harness projects are not available in China regions.",
+          ),
+        };
+      } else if (!isAddableInChina(chinaAddKind(input))) {
+        const isConnector =
+          input.resourceType === "gateway-target" &&
+          input.resourceConfig.targetType === "connector";
+        const chinaError = isConnector
+          ? cnConnectorTargetMessage(input.resourceConfig.connectorId)
+          : cnUnsupportedResourceMessage(input.resourceType);
+        if (!mixedTargets) throw new RegionUnsupportedFeatureError(chinaError);
+        const reason = isConnector
+          ? chinaError
+          : `'${input.resourceType}' resources are not available in China regions.`;
+        yield { type: "warning", message: mixedChinaWarning(mixedTargets, reason) };
+      } else if (input.resourceType === "runtime") {
+        if (hasPublicByoAccessPointMount(input.resourceConfig)) {
+          if (!mixedTargets) {
+            throw new RegionUnsupportedFeatureError(PUBLIC_BYO_ACCESS_POINT_MOUNTS_CN_MESSAGE);
+          }
+          yield {
+            type: "warning",
+            message: mixedChinaWarning(mixedTargets, PUBLIC_BYO_ACCESS_POINT_MOUNTS_CN_MESSAGE),
+          };
         }
-        const restriction = chinaModelProviderRestriction(scaffold);
-        if (restriction !== undefined) {
-          throw new RegionUnsupportedFeatureError(restriction);
-        }
-        if (scaffold.memory !== undefined) {
-          input.resourceConfig.scaffoldRuntimeInput.memory = undefined;
-          yield { type: "step", message: MEMORY_STRIPPED_CN_MESSAGE };
+        // A docs-only runtime has no scaffolded code to gate; its code is the user's.
+        if (!isRuntimeDocsConfig(input.resourceConfig)) {
+          const scaffold = input.resourceConfig.scaffoldRuntimeInput;
+          const providerRestriction =
+            scaffold.framework === "bma" ? BMA_CN_MESSAGE : chinaModelProviderRestriction(scaffold);
+          if (providerRestriction !== undefined) {
+            if (!mixedTargets) throw new RegionUnsupportedFeatureError(providerRestriction);
+            yield {
+              type: "warning",
+              message: mixedChinaWarning(mixedTargets, providerRestriction),
+            };
+          }
+          if (scaffold.memory !== undefined) {
+            if (!mixedTargets) {
+              input.resourceConfig.scaffoldRuntimeInput.memory = undefined;
+              yield { type: "step", message: MEMORY_STRIPPED_CN_MESSAGE };
+            } else {
+              yield {
+                type: "warning",
+                message: mixedChinaWarning(
+                  mixedTargets,
+                  "default memory is not available in China regions (kept for non-China targets).",
+                ),
+              };
+            }
+          }
         }
       }
     }
