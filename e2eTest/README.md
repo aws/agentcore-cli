@@ -70,7 +70,11 @@ once its stack is gone and no network interface remains in it. That needs `ec2:D
 `ec2:DeleteVpc`, `ec2:DeleteSubnet`, `ec2:DeleteSecurityGroup`, `ec2:DeleteRouteTable` and
 `ec2:DeleteVpcEndpoints`; without them the setup logs a warning and the VPCs stay. An account
 allows 5 VPCs per region by default, and each run in the 8 hours takes one, so raise that quota
-where the suite runs often.
+where the suite runs often. To run only that test:
+
+```sh
+bun run test:e2e -- --tagsFilter='private-vpc'
+```
 
 The pre-built Runtime tests accept existing Linux ARM64 HTTP images. The test handler must return
 `{"version":"v1","echo":<request>}` for the initial image and `"v2"` for the update:
