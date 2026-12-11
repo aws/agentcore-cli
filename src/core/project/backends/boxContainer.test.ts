@@ -3,12 +3,20 @@ import { existsSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { parse } from "smol-toml";
 import { boxGatewaySpec } from "../../../projectSchemas/project";
 import type { Project } from "../../../handlers/project/types";
 import type { BoxNetwork } from "../boxNetwork";
 import { renderAgentCorePack } from "../templates/boxProfile";
 import { serializeRuntimeProfile } from "../runtimeProfile/serialize";
-import { AWS_CLI_RELEASE, awsCliWarnings, stageBoxContainers } from "./boxContainer";
+import {
+  AWS_CLI_RELEASE,
+  awsCliWarnings,
+  boxProfileForImageArch,
+  boxReleaseEnv,
+  devBoxImageArch,
+  stageBoxContainers,
+} from "./boxContainer";
 import { BOX_RELEASE } from "./boxRelease";
 
 /** The staged path of the generated @box/agentcore pack, from `.box-dist/`. */
@@ -277,3 +285,62 @@ function model(policyFiles: string[]): BoxNetwork {
     failures: [],
   };
 }
+
+describe("boxReleaseEnv", () => {
+  test("names the arm64 build for AgentCore Runtime, and the x86-64 build for an amd64 image", () => {
+    expect(boxReleaseEnv(BOX_RELEASE)).toContain(`BOX_ASSET=${BOX_RELEASE.linux.asset}\n`);
+    const x64 = BOX_RELEASE.linuxX64;
+    expect(x64?.target).toBe("x86_64-unknown-linux-gnu");
+    expect(boxReleaseEnv(BOX_RELEASE, "amd64")).toBe(
+      `BOX_REPO=${BOX_RELEASE.repo}\nBOX_VERSION=${BOX_RELEASE.version}\n` +
+        `BOX_ASSET=${x64?.asset}\nBOX_SHA256=${x64?.sha256}\n`,
+    );
+  });
+
+  test("refuses an amd64 image when the release pins no x86-64 build", () => {
+    const { linuxX64: _, ...armOnly } = BOX_RELEASE;
+    expect(() => boxReleaseEnv(armOnly, "amd64")).toThrow("pins no Linux x86-64 build");
+  });
+});
+
+describe("devBoxImageArch", () => {
+  test("builds amd64 on an x86-64 machine and arm64 otherwise", () => {
+    expect(devBoxImageArch("x64")).toBe("amd64");
+    expect(devBoxImageArch("arm64")).toBe("arm64");
+  });
+});
+
+describe("boxProfileForImageArch", () => {
+  // As the container template writes it, for the arm64 image of AgentCore Runtime.
+  const profile =
+    "# the container profile\n" +
+    "[agent.filesystem]\n" +
+    'read = ["${{ workspace }}", "/usr/local/lib", "/usr/lib/aarch64-linux-gnu"]\n' +
+    'exec = [{ path = "${{ workspace }}/.venv", optional = true }, "/usr/local/bin", ' +
+    '{ path = "/usr/lib/aarch64-linux-gnu", optional = true }]\n';
+
+  test("keeps the profile as it is for an arm64 image", () => {
+    expect(boxProfileForImageArch(profile, "arm64")).toBe(profile);
+  });
+
+  test("grants an amd64 image's system library folder in place of the arm64 one", () => {
+    const parsed = parse(boxProfileForImageArch(profile, "amd64")) as {
+      agent: { filesystem: { read: unknown[]; exec: unknown[] } };
+    };
+    expect(parsed.agent.filesystem.read).toEqual([
+      "${{ workspace }}",
+      "/usr/local/lib",
+      "/usr/lib/x86_64-linux-gnu",
+    ]);
+    expect(parsed.agent.filesystem.exec).toEqual([
+      { path: "${{ workspace }}/.venv", optional: true },
+      "/usr/local/bin",
+      { path: "/usr/lib/x86_64-linux-gnu", optional: true },
+    ]);
+  });
+
+  test("keeps a profile that names no arm64 library folder as it is", () => {
+    const codeZip = '[agent.filesystem]\nread = ["${{ workspace }}"]\n';
+    expect(boxProfileForImageArch(codeZip, "amd64")).toBe(codeZip);
+  });
+});

@@ -1,6 +1,8 @@
 import { readFileSync } from "node:fs";
 import { copyFile, mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join, posix } from "node:path";
+import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
+import { InvalidEnvironmentError } from "../../../errors/errors";
 import type { Project } from "../../../handlers/project/types";
 import type { ProjectRuntime } from "../../../projectSchemas/runtime";
 import type { BoxNetwork } from "../boxNetwork";
@@ -74,8 +76,69 @@ export interface PolicyFileCopy {
 /** The file that tells the image's Dockerfile which box release to download, and its checksum. */
 const BOX_RELEASE_ENV = "box-release.env";
 
-function boxReleaseEnv({ repo, version, linux }: BoxRelease): string {
-  return `BOX_REPO=${repo}\nBOX_VERSION=${version}\nBOX_ASSET=${linux.asset}\nBOX_SHA256=${linux.sha256}\n`;
+/**
+ * The CPU a box image is built for. AgentCore Runtime runs arm64; `agentcore dev` builds for the
+ * machine it runs on, so the image runs without emulation.
+ */
+export type BoxImageArch = "arm64" | "amd64";
+
+/** The box image `agentcore dev` builds on a machine whose Node.js reports `arch`. */
+export function devBoxImageArch(arch: string): BoxImageArch {
+  return arch === "x64" ? "amd64" : "arm64";
+}
+
+/**
+ * The multiarch folder of an image's system libraries, such as libssl, for each CPU. The container
+ * template's profile names the arm64 one, for the image AgentCore Runtime runs.
+ */
+const MULTIARCH_LIBRARIES: Record<BoxImageArch, string> = {
+  arm64: "/usr/lib/aarch64-linux-gnu",
+  amd64: "/usr/lib/x86_64-linux-gnu",
+};
+
+/**
+ * `profileText`, a container runtime's box profile, for an image of `arch`. Box refuses a grant on
+ * a path that is not there, and an amd64 image keeps its system libraries in another folder than
+ * the arm64 image, so each grant of the agent on the arm64 folder becomes a grant on the folder of
+ * `arch`. The text is returned as it is when nothing changes, as for an arm64 image.
+ */
+export function boxProfileForImageArch(profileText: string, arch: BoxImageArch): string {
+  const from = MULTIARCH_LIBRARIES.arm64;
+  const to = MULTIARCH_LIBRARIES[arch];
+  if (from === to) return profileText;
+  const profile = parseToml(profileText) as Record<string, unknown>;
+  const filesystem = (profile.agent as Record<string, unknown> | undefined)?.filesystem;
+  if (typeof filesystem !== "object" || filesystem === null) return profileText;
+  let changed = false;
+  for (const grants of Object.values(filesystem as Record<string, unknown>)) {
+    if (!Array.isArray(grants)) continue;
+    grants.forEach((grant: unknown, index) => {
+      if (grant === from) {
+        grants[index] = to;
+        changed = true;
+      } else if (typeof grant === "object" && grant !== null && "path" in grant) {
+        const table = grant as { path: unknown };
+        if (table.path === from) {
+          table.path = to;
+          changed = true;
+        }
+      }
+    });
+  }
+  return changed ? stringifyToml(profile) : profileText;
+}
+
+export function boxReleaseEnv(release: BoxRelease, arch: BoxImageArch = "arm64"): string {
+  const build = arch === "amd64" ? release.linuxX64 : release.linux;
+  if (build === undefined) {
+    throw new InvalidEnvironmentError(
+      `box ${release.version} pins no Linux x86-64 build, so agentcore dev cannot build a box ` +
+        "image on this x86-64 machine. Run it on an arm64 machine, or pin a box release that " +
+        "has one.",
+    );
+  }
+  const { repo, version } = release;
+  return `BOX_REPO=${repo}\nBOX_VERSION=${version}\nBOX_ASSET=${build.asset}\nBOX_SHA256=${build.sha256}\n`;
 }
 
 /**
@@ -131,20 +194,21 @@ export function awsCliWarnings(project: Project, networks: readonly BoxNetwork[]
 
 /**
  * Writes `<context>/<folder>` for a box image: `profileText`, the profile the image runs, each
- * policy file of `policies` at its path from the agent's local box folder, and the box release the Dockerfile downloads.
- * The folder is rewritten each time.
+ * policy file of `policies` at its path from the agent's local box folder, and the box release the Dockerfile downloads,
+ * built for `arch`. The folder is rewritten each time.
  */
 export async function stageBoxImage(
   context: string,
   profileText: string,
   policies: readonly PolicyFileCopy[],
   folder: string = BOX_IMAGE_DIST,
+  arch: BoxImageArch = "arm64",
 ): Promise<void> {
   const dist = join(context, folder);
   await rm(dist, { recursive: true, force: true });
   await mkdir(dist, { recursive: true });
   await writeFile(join(dist, "profile.toml"), profileText);
-  await writeFile(join(dist, BOX_RELEASE_ENV), boxReleaseEnv(BOX_RELEASE));
+  await writeFile(join(dist, BOX_RELEASE_ENV), boxReleaseEnv(BOX_RELEASE, arch));
   for (const { from, relative } of policies) {
     const to = join(dist, ...relative.split("/"));
     await mkdir(dirname(to), { recursive: true });

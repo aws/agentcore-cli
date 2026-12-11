@@ -24,6 +24,9 @@ import {
   BOX_DEV_DIST,
   BOX_DIST_ARG,
   BOX_IMAGE_DIST,
+  type BoxImageArch,
+  boxProfileForImageArch,
+  devBoxImageArch,
   imageTakesBoxDistArg,
   stageBoxImage,
 } from "../project/backends/boxContainer";
@@ -121,6 +124,8 @@ type ContainerDevRunnerConfig = {
   resolveAwsCredentials?: ResolveAwsCredentials;
   /** The platform, whose rules for variable names apply to `processEnv`; tests inject one. */
   platform?: NodeJS.Platform;
+  /** The CPU of this machine, which a box image is built for; tests inject one. */
+  arch?: string;
 };
 
 export class ContainerDevRunner implements DevRunner {
@@ -130,6 +135,7 @@ export class ContainerDevRunner implements DevRunner {
   private readonly processEnv: NodeJS.ProcessEnv;
   private readonly resolveAwsCredentials: ResolveAwsCredentials;
   private readonly platform: NodeJS.Platform;
+  private readonly boxImageArch: BoxImageArch;
 
   constructor(config: ContainerDevRunnerConfig = {}) {
     this.streamProcess = config.streamProcess ?? streamProcess;
@@ -138,6 +144,7 @@ export class ContainerDevRunner implements DevRunner {
     this.processEnv = config.processEnv ?? process.env;
     this.resolveAwsCredentials = config.resolveAwsCredentials ?? resolveDefaultAwsCredentials;
     this.platform = config.platform ?? process.platform;
+    this.boxImageArch = devBoxImageArch(config.arch ?? process.arch);
   }
 
   public async *run(input: DevServerInput): AsyncGenerator<DevEvent, void> {
@@ -222,6 +229,9 @@ export class ContainerDevRunner implements DevRunner {
     // The folder dev staged, for a Dockerfile that takes it as a build argument.
     const boxDistFlags =
       boxDist === BOX_DEV_DIST ? ["--build-arg", `${BOX_DIST_ARG}=${BOX_DEV_DIST}`] : [];
+    // A box image gets the box build of this machine's CPU, so it is built for that CPU, even
+    // where the container tool's own default differs.
+    const platformFlags = boxed ? ["--platform", `linux/${this.boxImageArch}`] : [];
     const buildCommand = [
       tool,
       "build",
@@ -229,6 +239,7 @@ export class ContainerDevRunner implements DevRunner {
       dockerfile,
       "-t",
       imageTag,
+      ...platformFlags,
       ...buildArgFlags,
       ...boxDistFlags,
       ".",
@@ -243,6 +254,7 @@ export class ContainerDevRunner implements DevRunner {
         dockerfile,
         "-t",
         imageTag,
+        ...platformFlags,
         ...redactedBuildArgFlags,
         ...boxDistFlags,
         ".",
@@ -405,9 +417,10 @@ export class ContainerDevRunner implements DevRunner {
         : undefined;
     await stageBoxImage(
       context,
-      dev?.text ?? profileText,
+      boxProfileForImageArch(dev?.text ?? profileText, this.boxImageArch),
       boxPolicyFileCopies(input.projectRoot, input.runtime.name),
       folder,
+      this.boxImageArch,
     );
     const notice = dev
       ? dev.agentInstrumented
