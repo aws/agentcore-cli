@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { parse } from "smol-toml";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, realpathSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { writeMigrationState } from "./migrate/journal";
 import { dirname, join, relative } from "node:path";
@@ -603,7 +603,7 @@ describe("FsProjectManager.create", () => {
       command: ["uv", "sync"],
       cwd: join(directory, "example", "app", "agent_python_strands_box"),
       UV_MANAGED_PYTHON: "1",
-      UV_PYTHON_INSTALL_DIR: join(homedir(), ".local", "share", "uv", "python"),
+      UV_PYTHON_INSTALL_DIR: join(realpathSync(homedir()), ".local", "share", "uv", "python"),
     });
   });
 
