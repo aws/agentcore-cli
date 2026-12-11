@@ -5,6 +5,7 @@ import {
   CpuArchitectureSchema,
   type PlatformVersion,
   PlatformVersionSchema,
+  type ProtocolMode,
   ProtocolModeSchema,
   RuntimeVersionSchema as RuntimeVersionSchemaFromConstants,
   SECURITY_GROUP_ID_PATTERN,
@@ -146,6 +147,28 @@ export const RequestHeaderAllowlistSchema = z
     }),
   )
   .max(MAX_HEADER_ALLOWLIST_SIZE, `Maximum ${MAX_HEADER_ALLOWLIST_SIZE} headers allowed`);
+
+/** The request headers the A2A protocol defines: the protocol version and its extensions. */
+export const A2A_REQUEST_HEADERS = ["A2A-Version", "A2A-Extensions"] as const;
+
+/**
+ * AgentCore Runtime forwards only allowlisted request headers to the container,
+ * so an A2A runtime needs the A2A protocol headers in its allowlist to receive
+ * them. Returns the allowlist with them added (matched case-insensitively, after
+ * the headers the user set); other protocols keep theirs as is.
+ */
+export function withProtocolRequestHeaders(
+  protocol: ProtocolMode | undefined,
+  allowlist: string[] | undefined,
+): string[] | undefined {
+  if (protocol !== "A2A") return allowlist;
+  const headers = allowlist ?? [];
+  const present = new Set(headers.map((header) => header.toLowerCase()));
+  return [
+    ...headers,
+    ...A2A_REQUEST_HEADERS.filter((header) => !present.has(header.toLowerCase())),
+  ];
+}
 export const SessionStorageSchema = z.object({
   mountPath: z
     .string()

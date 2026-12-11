@@ -112,6 +112,11 @@ dev), takes JSON-RPC 2.0 messages (such as `message/send`) on `POST /`,
 publishes its agent card at `GET /.well-known/agent-card.json`, and answers
 health checks on `GET /ping`.
 
+AgentCore forwards only allowlisted request headers to your server, so the CLI
+puts the A2A protocol headers (`A2A-Version` and `A2A-Extensions`) in this
+runtime's `requestHeaderAllowlist` in `agentcore.json`. Keep them there, or your
+server never receives them.
+
 Full contract: https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-a2a-protocol-contract.html
 {{/if}}
 {{#if (eq protocol "AGUI")}}

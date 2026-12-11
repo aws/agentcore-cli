@@ -1,7 +1,11 @@
 import { FsTreeNode } from "./fsTree";
 import type { AssetSource } from "../source";
 import type { RuntimeResourceConfig } from "../../../handlers/project/add/runtime/types";
-import { DEFAULT_MODEL_IDS, type ProjectRuntime } from "../../../projectSchemas/runtime";
+import {
+  DEFAULT_MODEL_IDS,
+  withProtocolRequestHeaders,
+  type ProjectRuntime,
+} from "../../../projectSchemas/runtime";
 import { mergeSpecEntries } from "./spec";
 import type { SpecEntries, TemplateRenderer, TemplateResolver } from "./types";
 import type {
@@ -533,7 +537,16 @@ const getTemplateResolvers = (assetSource: AssetSource, templateRenderer: Templa
       tree,
       spec: mergeSpecEntries([
         {
-          runtimes: [{ ...buildRuntimeSpec(input), protocol: "A2A" as const }],
+          runtimes: [
+            {
+              ...buildRuntimeSpec(input),
+              protocol: "A2A" as const,
+              requestHeaderAllowlist: withProtocolRequestHeaders(
+                "A2A",
+                input.requestHeaderAllowlist,
+              ),
+            },
+          ],
           ...(memory && { memories: [memory] }),
         },
         modelScaffold.spec,
