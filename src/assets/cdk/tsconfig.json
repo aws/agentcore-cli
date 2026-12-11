@@ -1,8 +1,8 @@
 {
   "compilerOptions": {
     "target": "ES2022",
-    "module": "CommonJS",
-    "moduleResolution": "Node",
+    "module": "Node16",
+    "moduleResolution": "Node16",
     "lib": ["es2022"],
     "declaration": true,
     "strict": true,
@@ -20,6 +20,7 @@
     "strictPropertyInitialization": true,
     "skipLibCheck": true,
     "typeRoots": ["./node_modules/@types"],
+    "types": ["node"],
     "rootDir": ".",
     "outDir": "dist"
   },
