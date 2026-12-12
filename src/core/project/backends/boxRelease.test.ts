@@ -11,6 +11,7 @@ import {
   BOX_INSTALL_HINT,
   BOX_RELEASE,
   BOX_RELEASE_PAGE,
+  boxReleaseForLocalDev,
   type BoxRelease,
   publishInstall,
   resolveBoxLinuxBuild,
@@ -257,6 +258,12 @@ describe("the pinned releases", () => {
       `box-cli-v${BOX_RELEASE.version}-aarch64-unknown-linux-gnu.tar.gz`,
     );
     expect(BOX_RELEASE.linux.sha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(BOX_RELEASE.linuxX64).toBeDefined();
+    expect(BOX_RELEASE.linuxX64!).toEqual({
+      target: "x86_64-unknown-linux-gnu",
+      asset: `box-cli-v${BOX_RELEASE.version}-x86_64-unknown-linux-gnu.tar.gz`,
+      sha256: "7255cf6131313601c06b6c68d97677f951895a42fb5114605873ef9ca0d08a69",
+    });
     // The e2e workflow installs the macOS build on its macOS runner, from this pin, of its own
     // release when it names one.
     expect(BOX_RELEASE.darwin?.asset).toBe(
@@ -265,6 +272,20 @@ describe("the pinned releases", () => {
     expect(BOX_RELEASE.darwin?.sha256).toMatch(/^[0-9a-f]{64}$/);
     expect(BOX_RELEASE_PAGE).toBe(
       `https://github.com/strands-agents/box/releases/tag/v${BOX_RELEASE.version}`,
+    );
+  });
+
+  test("selects the host architecture only for local Linux container development", () => {
+    expect(boxReleaseForLocalDev(BOX_RELEASE, "linux", "x64").linux).toEqual(BOX_RELEASE.linuxX64!);
+    expect(boxReleaseForLocalDev(BOX_RELEASE, "linux", "arm64").linux).toEqual(BOX_RELEASE.linux);
+    expect(boxReleaseForLocalDev(BOX_RELEASE, "darwin", "x64").linux).toEqual(BOX_RELEASE.linux);
+    expect(boxReleaseForLocalDev(BOX_RELEASE, "linux", "arm64")).toBe(BOX_RELEASE);
+  });
+
+  test("refuses an x86-64 dev image when the pinned release has no matching asset", () => {
+    const { linuxX64: _linuxX64, ...armOnly } = BOX_RELEASE;
+    expect(() => boxReleaseForLocalDev(armOnly, "linux", "x64")).toThrow(
+      "has no Linux x86-64 build for local development",
     );
   });
 

@@ -13,6 +13,7 @@ import {
   AWS_METADATA_POLICY_FILE,
   AWS_METADATA_RULE_IDS,
   boxProfileWarnings,
+  localDevBoxProfile,
   boxStartFolder,
   hasBoxProfile,
   renderAgentCoreCodeZipPack,
@@ -418,6 +419,18 @@ describe("renderAwsMetadataPolicy", () => {
       expect(host?.enforcedByBox).toEqual([]);
     },
   );
+});
+
+describe("localDevBoxProfile", () => {
+  const profile = `[agent]
+filesystem = { read = ["/usr/lib/aarch64-linux-gnu"] }
+`;
+
+  test("adapts the generated ARM64 library grant only for local Linux x86-64 dev", () => {
+    expect(localDevBoxProfile(profile, "linux", "x64")).toContain("/usr/lib/x86_64-linux-gnu");
+    expect(localDevBoxProfile(profile, "linux", "arm64")).toBe(profile);
+    expect(localDevBoxProfile(profile, "darwin", "x64")).toBe(profile);
+  });
 });
 
 describe("runtimeAgentTemplate", () => {
