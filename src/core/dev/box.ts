@@ -1,6 +1,7 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { copyFile, mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join, posix } from "node:path";
+import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import { InputValidationError, ProjectStateError, ResourceNotFoundError } from "../../errors";
 import type { DevEvent, DevRunner, DevServerInput } from "../../handlers/project/dev/types";
 import { runProcess, streamProcess, type ProcessRunner, type ProcessStreamer } from "../../io";
@@ -36,7 +37,62 @@ type BoxDevRunnerConfig = {
   processEnv?: NodeJS.ProcessEnv;
   /** The platform, whose rules for variable names apply to `processEnv`; tests inject one. */
   platform?: NodeJS.Platform;
+  /** The host's system library folders the agent gets; hostLibraryFolders() by default. */
+  hostLibraries?: readonly string[];
 };
+
+/**
+ * The folders a Linux distribution keeps its shared libraries in: the Debian and Ubuntu multiarch
+ * folders, and /usr/lib64 of Amazon Linux and Fedora.
+ */
+const LINUX_LIBRARY_FOLDERS = [
+  "/usr/lib/x86_64-linux-gnu",
+  "/usr/lib/aarch64-linux-gnu",
+  "/usr/lib64",
+] as const;
+
+/**
+ * The folders of {@link LINUX_LIBRARY_FOLDERS} that this Linux machine has, each by its real path
+ * (box refuses a grant through a symbolic link); none off Linux.
+ */
+export function hostLibraryFolders(platform: NodeJS.Platform = process.platform): string[] {
+  if (platform !== "linux") return [];
+  return LINUX_LIBRARY_FOLDERS.filter((folder) => {
+    try {
+      return statSync(folder).isDirectory() && realpathSync(folder) === folder;
+    } catch {
+      return false;
+    }
+  });
+}
+
+/**
+ * `profileText`, a dev-time box profile, with a read and an exec grant for the agent on each of
+ * `folders`. A CodeZip agent runs on the host's Python, and a native module of its venv, such as
+ * tokenizers (which LiteLLM imports) or grpc, links the host's system libraries, such as
+ * libstdc++, which box shows the agent only when the profile grants their folder. A folder the
+ * agent already reads is left as it is. The local and Runtime profiles do not change.
+ */
+export function withHostLibraries(profileText: string, folders: readonly string[]): string {
+  if (folders.length === 0) return profileText;
+  const profile = parseToml(profileText) as Record<string, any>;
+  const agent = (profile.agent ??= {});
+  const filesystem = (agent.filesystem ??= {});
+  const named = (grants: unknown[]) =>
+    new Set(grants.map((grant) => (typeof grant === "string" ? grant : (grant as any)?.path)));
+  let changed = false;
+  for (const list of ["read", "exec"] as const) {
+    const grants: unknown[] = Array.isArray(filesystem[list]) ? filesystem[list] : [];
+    const present = named(grants);
+    for (const folder of folders) {
+      if (present.has(folder)) continue;
+      grants.push({ path: folder, optional: true });
+      changed = true;
+    }
+    filesystem[list] = grants;
+  }
+  return changed ? stringifyToml(profile) : profileText;
+}
 
 /**
  * Runs a CodeZip agent with `box run` in the runtime's folder when the project has the agent's
@@ -51,6 +107,7 @@ export class BoxDevRunner implements DevRunner {
   private readonly checkTool: NonNullable<BoxDevRunnerConfig["checkTool"]>;
   private readonly processEnv: NodeJS.ProcessEnv;
   private readonly platform: NodeJS.Platform;
+  private readonly hostLibraries: readonly string[];
 
   constructor(config: BoxDevRunnerConfig) {
     this.fallback = config.fallback;
@@ -59,6 +116,7 @@ export class BoxDevRunner implements DevRunner {
     this.checkTool = config.checkTool ?? requireTool;
     this.processEnv = config.processEnv ?? process.env;
     this.platform = config.platform ?? process.platform;
+    this.hostLibraries = config.hostLibraries ?? hostLibraryFolders();
   }
 
   public async *run(input: DevServerInput): AsyncGenerator<DevEvent, void> {
@@ -130,7 +188,7 @@ export class BoxDevRunner implements DevRunner {
       runProfileFile = await writeBoxDevProfile(
         input.projectRoot,
         input.runtime.name,
-        boxDevTelemetryProfile(profileText, options).text,
+        withHostLibraries(boxDevTelemetryProfile(profileText, options).text, this.hostLibraries),
       );
       const sent =
         sitecustomizeDir === undefined
@@ -144,7 +202,7 @@ export class BoxDevRunner implements DevRunner {
       runProfileFile = await writeBoxDevProfile(
         input.projectRoot,
         input.runtime.name,
-        boxDevNamedProfile(profileText, profile),
+        withHostLibraries(boxDevNamedProfile(profileText, profile), this.hostLibraries),
       );
     }
     const fileEnv = credentialEnvironment(input.env);

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { parse } from "smol-toml";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,7 +13,7 @@ import { BOX_INSTALL_HINT } from "../project/backends/boxRelease";
 import { renderBoxProfile } from "../project/templates/boxProfile";
 import { resolveRuntimeTemplateShortcut } from "../../handlers/project/shortcuts";
 import { ENV_LOCAL_RELATIVE_PATH } from "../project/envLocal";
-import { BoxDevRunner } from "./box";
+import { BoxDevRunner, hostLibraryFolders, withHostLibraries } from "./box";
 import { NO_AUTO_INSTRUMENTATION } from "./codezip";
 
 /** The line of a CodeZip profile that names its runtime's folder. */
@@ -48,7 +48,12 @@ async function profile(projectRoot: string, name: string): Promise<void> {
 async function scene(
   profiled: boolean,
   boxOnPath = true,
-  options: { profile?: string; processEnv?: NodeJS.ProcessEnv; sitecustomize?: boolean } = {},
+  options: {
+    profile?: string;
+    processEnv?: NodeJS.ProcessEnv;
+    sitecustomize?: boolean;
+    hostLibraries?: readonly string[];
+  } = {},
 ) {
   const projectRoot = await temp("agentcore-box-project-");
   await mkdir(join(projectRoot, "agentcore"));
@@ -95,6 +100,8 @@ async function scene(
       if (!boxOnPath) throw new MissingToolError(tool, installHint);
     },
     ...(options.processEnv && { processEnv: options.processEnv }),
+    // The host's own library folders only when a test names some, so a profile does not vary by machine.
+    hostLibraries: options.hostLibraries ?? [],
   });
   return { projectRoot, calls, fallbackRuns, runner, checked, sitecustomizeDir, found };
 }
@@ -591,6 +598,26 @@ describe("BoxDevRunner", () => {
       await expectNamedCopyOnly(projectRoot, calls, found);
     });
 
+    test("grants the agent the host's system library folders in the dev-time copy only", async () => {
+      // libstdc++, which LiteLLM's tokenizers links, is in the Linux multiarch folder.
+      const { projectRoot, runner } = await scene(true, true, {
+        profile: NAMED,
+        hostLibraries: ["/usr/lib/x86_64-linux-gnu"],
+      });
+
+      await collect(runner.run({ ...input(projectRoot), env: {} }));
+
+      const grant = { path: "/usr/lib/x86_64-linux-gnu", optional: true };
+      const dev = devProfile(projectRoot);
+      expect(dev.agent.filesystem.read).toContainEqual(grant);
+      expect(dev.agent.filesystem.exec).toContainEqual(grant);
+      const local = readFileSync(
+        join(projectRoot, ".box", "agent", "local", "profile.toml"),
+        "utf8",
+      );
+      expect(local).not.toContain("x86_64-linux-gnu");
+    });
+
     test("runs a dev-time copy under a name of its own when dev passes no collector endpoint", async () => {
       const { projectRoot, calls, runner, found } = await scene(true, true, {
         sitecustomize: true,
@@ -785,5 +812,46 @@ describe("BoxDevRunner", () => {
       `listens on port ${listen}, but dev chose port ${port}. Free port ${listen}, then retry.`,
     );
     expect(calls).toEqual([]);
+  });
+});
+
+describe("withHostLibraries", () => {
+  const LOCAL =
+    '[agent.filesystem]\nread = ["${{ workspace }}", "/usr/lib64"]\nexec = ["${{ workspace }}/.venv"]\n';
+
+  test("grants the agent read and exec on each host library folder it does not already have", () => {
+    const dev = parse(
+      withHostLibraries(LOCAL, ["/usr/lib/x86_64-linux-gnu", "/usr/lib64"]),
+    ) as Record<string, any>;
+    expect(dev.agent.filesystem.read).toEqual([
+      "${{ workspace }}",
+      "/usr/lib64",
+      { path: "/usr/lib/x86_64-linux-gnu", optional: true },
+    ]);
+    expect(dev.agent.filesystem.exec).toEqual([
+      "${{ workspace }}/.venv",
+      { path: "/usr/lib/x86_64-linux-gnu", optional: true },
+      { path: "/usr/lib64", optional: true },
+    ]);
+  });
+
+  test("keeps the profile as it is with no folder to grant", () => {
+    expect(withHostLibraries(LOCAL, [])).toBe(LOCAL);
+  });
+});
+
+describe("hostLibraryFolders", () => {
+  test("names no folder off Linux", () => {
+    expect(hostLibraryFolders("darwin")).toEqual([]);
+    expect(hostLibraryFolders("win32")).toEqual([]);
+  });
+
+  test("names only real folders of the known list on Linux", () => {
+    for (const folder of hostLibraryFolders("linux")) {
+      expect(["/usr/lib/x86_64-linux-gnu", "/usr/lib/aarch64-linux-gnu", "/usr/lib64"]).toContain(
+        folder,
+      );
+      expect(realpathSync(folder)).toBe(folder);
+    }
   });
 });
