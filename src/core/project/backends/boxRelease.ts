@@ -25,7 +25,8 @@ const TargetAssetSchema = AssetSchema.extend({ target: z.string().min(1) });
 
 /**
  * A box release: the Linux arm64 build that ships to AgentCore Runtime. Its archive holds box,
- * its helpers, its packs and release.json. `darwin`, the macOS arm64 build, is what the e2e
+ * its helpers, its packs and release.json. `linuxX64`, the Linux x86-64 build, is what the image
+ * of a container runtime gets when `agentcore dev` builds it on an x86-64 machine. `darwin`, the macOS arm64 build, is what the e2e
  * workflow installs on its macOS runner; the CLI does not read it. Its own `version`, when set,
  * names the release it comes from instead of `version`, for a release whose macOS build is
  * broken.
@@ -34,6 +35,7 @@ const BoxReleaseSchema = z.object({
   repo: z.string().min(1),
   version: z.string().min(1),
   linux: TargetAssetSchema,
+  linuxX64: TargetAssetSchema.optional(),
   darwin: TargetAssetSchema.extend({ version: z.string().min(1).optional() }).optional(),
 });
 
