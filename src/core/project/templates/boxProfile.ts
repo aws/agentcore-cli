@@ -22,6 +22,17 @@ const UV_PYTHON_INSTALL_DIR = "${{ home }}/" + UV_PYTHON_HOME_DIR;
 /** The system libraries of the Linux arm64 image, such as libssl. */
 const LINUX_LIBRARIES = "/usr/lib/aarch64-linux-gnu";
 
+/** Adapts the generated ARM64 profile to the x86-64 image used by local Linux development. */
+export function localDevBoxProfile(
+  profileText: string,
+  platform: NodeJS.Platform = process.platform,
+  arch: string = process.arch,
+): string {
+  return platform === "linux" && arch === "x64"
+    ? profileText.replaceAll('"/usr/lib/aarch64-linux-gnu"', '"/usr/lib/x86_64-linux-gnu"')
+    : profileText;
+}
+
 /**
  * The environment `uv sync` builds a box template's venv with: a uv-managed Python, installed in
  * the folder the profile grants, so a user's UV_PYTHON_INSTALL_DIR or XDG_DATA_HOME cannot move

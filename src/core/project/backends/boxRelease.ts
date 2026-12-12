@@ -34,6 +34,8 @@ const BoxReleaseSchema = z.object({
   repo: z.string().min(1),
   version: z.string().min(1),
   linux: TargetAssetSchema,
+  /** Linux x86-64 build for local container development; AgentCore Runtime remains arm64. */
+  linuxX64: TargetAssetSchema.optional(),
   darwin: TargetAssetSchema.extend({ version: z.string().min(1).optional() }).optional(),
 });
 
@@ -46,6 +48,22 @@ export type BoxRelease = z.infer<typeof BoxReleaseSchema>;
  */
 const PINNED = z.object({ box: BoxReleaseSchema }).parse(pinned);
 export const BOX_RELEASE: BoxRelease = PINNED.box;
+
+/** Selects the Linux binary that matches the local Docker image built by `agentcore dev`. */
+export function boxReleaseForLocalDev(
+  release: BoxRelease = BOX_RELEASE,
+  platform: NodeJS.Platform = process.platform,
+  arch: string = process.arch,
+): BoxRelease {
+  if (platform !== "linux" || arch !== "x64") return release;
+  if (!release.linuxX64) {
+    throw new InvalidEnvironmentError(
+      `The pinned Box release ${release.version} has no Linux x86-64 build for local development. ` +
+        `Choose a release with a linuxX64 asset or use an arm64 host.`,
+    );
+  }
+  return { ...release, linux: release.linuxX64 };
+}
 
 /** The GitHub release page of the pinned box, with a build for each machine it supports. */
 export const BOX_RELEASE_PAGE = `https://github.com/${BOX_RELEASE.repo}/releases/tag/v${BOX_RELEASE.version}`;

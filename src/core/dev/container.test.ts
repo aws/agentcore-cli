@@ -20,7 +20,7 @@ import {
   type StreamProcessOptions,
 } from "../../io";
 import type { ProjectRuntime } from "../../projectSchemas/runtime";
-import { BOX_RELEASE } from "../project/backends/boxRelease";
+import { BOX_RELEASE, boxReleaseForLocalDev } from "../project/backends/boxRelease";
 import type { ResolveAwsCredentials } from "./boxAwsCredentials";
 import { ContainerDevRunner } from "./container";
 
@@ -1047,12 +1047,14 @@ describe("ContainerDevRunner", () => {
       await mkdir(join(context, ".box-dist"));
       await writeFile(join(context, ".box-dist", "profile.toml"), "# runtime profile\n");
       let staged: string | undefined;
+      let stagedRelease: string | undefined;
       const { calls, runner } = harness({
         processEnv: credentials,
         stream: async function* (command) {
           // What docker build sees: dev's folder, while it builds.
           if (command[1] === "build") {
             staged = await readFile(join(context, ".box-dev", "profile.toml"), "utf8");
+            stagedRelease = await readFile(join(context, ".box-dev", "box-release.env"), "utf8");
           }
           yield* [];
         },
@@ -1072,6 +1074,11 @@ describe("ContainerDevRunner", () => {
         ".",
       ]);
       expect(staged).toBe("# local profile\n");
+      const devRelease = boxReleaseForLocalDev();
+      expect(stagedRelease).toBe(
+        `BOX_REPO=${devRelease.repo}\nBOX_VERSION=${devRelease.version}\n` +
+          `BOX_ASSET=${devRelease.linux.asset}\nBOX_SHA256=${devRelease.linux.sha256}\n`,
+      );
       // Removed once built, so no deploy uploads dev's profile.
       expect(existsSync(join(context, ".box-dev"))).toBe(false);
       expect(await readFile(join(context, ".box-dist", "profile.toml"), "utf8")).toBe(

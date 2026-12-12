@@ -20,6 +20,8 @@ import {
   type ProcessStreamer,
   type StreamProcessOptions,
 } from "../../io";
+import { boxReleaseForLocalDev } from "../project/backends/boxRelease";
+import { localDevBoxProfile } from "../project/templates/boxProfile";
 import {
   BOX_DEV_DIST,
   BOX_DIST_ARG,
@@ -405,9 +407,10 @@ export class ContainerDevRunner implements DevRunner {
         : undefined;
     await stageBoxImage(
       context,
-      dev?.text ?? profileText,
+      localDevBoxProfile(dev?.text ?? profileText),
       boxPolicyFileCopies(input.projectRoot, input.runtime.name),
       folder,
+      boxReleaseForLocalDev(),
     );
     const notice = dev
       ? dev.agentInstrumented

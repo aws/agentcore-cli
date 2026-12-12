@@ -11,6 +11,11 @@
       "target": "aarch64-apple-darwin",
       "asset": "box-cli-v0.3.3-aarch64-apple-darwin.tar.gz",
       "sha256": "369010f5f64646e79dd534f8c2c41df98bb8bbd58d25e18da49b749fe9255d6b"
+    },
+    "linuxX64": {
+      "target": "x86_64-unknown-linux-gnu",
+      "asset": "box-cli-v0.3.3-x86_64-unknown-linux-gnu.tar.gz",
+      "sha256": "7255cf6131313601c06b6c68d97677f951895a42fb5114605873ef9ca0d08a69"
     }
   }
 }
