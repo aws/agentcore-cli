@@ -4,6 +4,7 @@ import {
   ListActorsCommand,
   ListEventsCommand,
   ListMemoryRecordsCommand,
+  RetrieveMemoryRecordsCommand,
   ListSessionsCommand,
   type GetEventInput,
   type GetEventOutput,
@@ -15,6 +16,8 @@ import {
   type ListEventsOutput,
   type ListMemoryRecordsInput,
   type ListMemoryRecordsOutput,
+  type RetrieveMemoryRecordsInput,
+  type RetrieveMemoryRecordsOutput,
   type ListSessionsInput,
   type ListSessionsOutput,
 } from "@aws-sdk/client-bedrock-agentcore";
@@ -76,5 +79,12 @@ export class MemoryClient implements CoreMemoryClient {
     options: CoreOptions,
   ): Promise<ListMemoryRecordsOutput> {
     return this.clients.data(toClientConfig(options)).send(new ListMemoryRecordsCommand(input));
+  }
+
+  async retrieveMemoryRecords(
+    input: RetrieveMemoryRecordsInput,
+    options: CoreOptions,
+  ): Promise<RetrieveMemoryRecordsOutput> {
+    return this.clients.data(toClientConfig(options)).send(new RetrieveMemoryRecordsCommand(input));
   }
 }

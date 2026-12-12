@@ -49,6 +49,37 @@ export interface InspectorAssets {
   read(path: string): Promise<{ body: Uint8Array; contentType: string } | undefined>;
 }
 
+/** A Memory resource exposed to the Inspector's resource graph and Memory tab. */
+export interface InspectorMemory {
+  name: string;
+  id?: string;
+  arn?: string;
+  deploymentStatus?: "deployed" | "local-only";
+  strategies: { type: string; namespaceTemplates: string[] }[];
+  expiryDays?: number;
+}
+
+/** A record as rendered by the Inspector's Memory tab. */
+export interface InspectorMemoryRecord {
+  memoryRecordId: string;
+  content: string;
+  memoryStrategyId: string;
+  namespaces: string[];
+  createdAt: string;
+  score?: number;
+  metadata?: Record<string, unknown>;
+}
+
+/** Read-only Memory operations used by the Inspector. */
+export interface InspectorMemoryRecords {
+  list(input: { memoryId: string; namespace: string }): Promise<InspectorMemoryRecord[]>;
+  search(input: {
+    memoryId: string;
+    namespace: string;
+    searchQuery: string;
+  }): Promise<InspectorMemoryRecord[]>;
+}
+
 /** Everything the Inspector request handler is composed from. */
 export interface InspectorDeps {
   supervisor: InspectorSupervisor;
@@ -56,6 +87,10 @@ export interface InspectorDeps {
   assets?: InspectorAssets;
   /** The resolved project; absent outside a project (resource routes 404). */
   project?: Project;
+  /** Additional deployed memories not declared in agentcore.json (e.g. harness-managed). */
+  memories?: InspectorMemory[];
+  /** Read-only record operations for memories exposed by the resource graph. */
+  memoryRecords?: InspectorMemoryRecords;
   /** Agent name to pre-select in the UI. */
   selectedAgent?: string;
   invokeHarness?: (
