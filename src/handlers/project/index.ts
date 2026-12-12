@@ -60,6 +60,7 @@ export function createProjectHandlers(
       projectManager,
       runV0Deploy: runLegacyDeploy,
       harness: core.harness,
+      memory: core.memory,
       io,
       middlewares: [withProjectMiddleware],
       runners: {

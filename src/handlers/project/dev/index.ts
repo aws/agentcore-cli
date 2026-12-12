@@ -1,7 +1,15 @@
 import { join } from "node:path";
 import z from "zod";
 import { createInspectorHandler } from "../../../core/dev/inspector/server";
-import type { InspectorDeps } from "../../../core/dev/inspector/types";
+import type {
+  InspectorDeps,
+  InspectorMemory,
+  InspectorMemoryRecord,
+} from "../../../core/dev/inspector/types";
+import { serviceIdFromArn } from "../../../core/arn";
+import type { MemoryRecordSummary } from "@aws-sdk/client-bedrock-agentcore";
+import { readYamlFile } from "../../../io/fileRead";
+import { HarnessYamlSchema } from "../../../projectSchemas/harness";
 import { rewriteOtelEndpointForContainer } from "../../../core/dev/otel/collector";
 import { findFreePort, resolveDevPort, resolveDevPorts } from "../../../core/dev/port";
 import { boxWorkloadPort, runsInBox } from "../../../core/project/templates/boxProfile";
@@ -35,6 +43,7 @@ import { JsonRendererKey, type JsonRenderer } from "../../../tui";
 import { JsonKey, RegionKey } from "../../keys";
 import { coreOptsFromCtx } from "../../utils";
 import type { CoreHarnessClient } from "../../harness/types";
+import type { CoreMemoryClient } from "../../memory/types";
 import { DEFAULT_TARGET_NAME } from "../../../projectSchemas/aws-targets";
 import { isBoxProject } from "../../../projectSchemas/project";
 import { createDeployProjectHandler, DEPLOY_NEXT_STEP } from "../deploy";
@@ -66,6 +75,7 @@ export type DevProjectHandlerConfig = {
   /** Re-resolves the project after a config change to pick up runtime edits. */
   projectManager: ProjectManager;
   harness: Pick<CoreHarnessClient, "getHarness" | "invokeHarness">;
+  memory: Pick<CoreMemoryClient, "getMemory" | "listMemoryRecords" | "retrieveMemoryRecords">;
   /** Overrides how the supervisor decides an agent is ready (defaults to a real TCP poll). */
   waitReady?: SupervisorConfig["waitReady"];
   /** HTTP client for the `/ping` check and warmup hook calls; defaults to the global fetch. */
@@ -306,6 +316,41 @@ async function runHarnessDev({
       harnesses,
     },
   };
+  const { memories, optionsByMemoryId } = await resolveHarnessMemories({
+    config,
+    ctx,
+    project,
+    harnesses,
+    deploymentTarget,
+  });
+  const memoryRecords = {
+    list: async ({ memoryId, namespace }: { memoryId: string; namespace: string }) => {
+      const options = optionsByMemoryId.get(memoryId);
+      if (!options) throw new ResourceNotFoundError("Memory is not available for this target.");
+      const result = await config.memory.listMemoryRecords(
+        { memoryId, namespace, maxResults: 50 },
+        options,
+      );
+      return (result.memoryRecordSummaries ?? []).map(toInspectorMemoryRecord);
+    },
+    search: async ({
+      memoryId,
+      namespace,
+      searchQuery,
+    }: {
+      memoryId: string;
+      namespace: string;
+      searchQuery: string;
+    }) => {
+      const options = optionsByMemoryId.get(memoryId);
+      if (!options) throw new ResourceNotFoundError("Memory is not available for this target.");
+      const result = await config.memory.retrieveMemoryRecords(
+        { memoryId, namespace, searchCriteria: { searchQuery, topK: 50 }, maxResults: 50 },
+        options,
+      );
+      return (result.memoryRecordSummaries ?? []).map(toInspectorMemoryRecord);
+    },
+  };
   await withUserCancellation(
     async (signal) => {
       let server: Awaited<ReturnType<typeof config.startServer>> | undefined;
@@ -323,6 +368,8 @@ async function runHarnessDev({
             },
             project: inspectorProject,
             assets: config.inspectorAssets,
+            memories,
+            memoryRecords,
             invokeHarness: async (name, input, requestSignal) => {
               const deployed = await config.projectManager.resolveDeployedResource(project, {
                 target: deploymentTarget,
@@ -362,6 +409,117 @@ async function runHarnessDev({
     },
     () => config.io.stderr.write("Shutting down…\n"),
   );
+}
+
+async function resolveHarnessMemories({
+  config,
+  ctx,
+  project,
+  harnesses,
+  deploymentTarget,
+}: {
+  config: DevProjectHandlerConfig;
+  ctx: Context;
+  project: Project;
+  harnesses: Project["spec"]["harnesses"];
+  deploymentTarget: string;
+}): Promise<{
+  memories: InspectorMemory[];
+  optionsByMemoryId: Map<string, ReturnType<typeof coreOptsFromCtx>>;
+}> {
+  const memoriesById = new Map<string, InspectorMemory>();
+  const optionsByMemoryId = new Map<string, ReturnType<typeof coreOptsFromCtx>>();
+
+  await Promise.all(
+    harnesses.map(async ({ name }) => {
+      try {
+        const entry = project.spec.harnesses.find((harness) => harness.name === name);
+        if (!entry) return;
+        const harnessSpec = HarnessYamlSchema.safeParse(
+          await readYamlFile(join(project.rootPath, entry.path, "harness.yaml")),
+        );
+        if (
+          !harnessSpec.success ||
+          !harnessSpec.data.memory ||
+          harnessSpec.data.memory.mode === "disabled"
+        ) {
+          return;
+        }
+
+        const deployed = await config.projectManager.resolveDeployedResource(project, {
+          target: deploymentTarget,
+          resourceType: "harness",
+          name,
+        });
+        const options = {
+          ...coreOptsFromCtx(ctx),
+          region: deployed.target.region,
+          credentials: deployed.credentialProvider,
+        };
+        const response = await config.harness.getHarness(deployed.id, options);
+        const memoryArn =
+          response.harness?.memory?.managedMemoryConfiguration?.arn ??
+          response.harness?.memory?.agentCoreMemoryConfiguration?.arn;
+        if (!memoryArn) return;
+
+        const memoryId = serviceIdFromArn(memoryArn);
+        // The harness already proves the Memory exists. Keep it visible even if
+        // GetMemory is temporarily unavailable or the caller lacks read details.
+        const memoryResponse = await config.memory
+          .getMemory(memoryId, "full", options)
+          .catch(() => undefined);
+        const memory = memoryResponse?.memory;
+        const id = memory?.id ?? memoryId;
+        memoriesById.set(id, {
+          name: memory?.name ?? memoryId,
+          id,
+          arn: memory?.arn ?? memoryArn,
+          deploymentStatus: "deployed",
+          strategies: (memory?.strategies ?? []).flatMap((strategy) =>
+            strategy.type
+              ? [
+                  {
+                    type: strategy.type,
+                    namespaceTemplates: strategy.namespaceTemplates ?? strategy.namespaces ?? [],
+                  },
+                ]
+              : [],
+          ),
+          ...(memory?.eventExpiryDuration !== undefined && {
+            expiryDays: memory.eventExpiryDuration,
+          }),
+        });
+        optionsByMemoryId.set(id, options);
+      } catch {
+        // A harness can be undeployed or temporarily unavailable; that must not stop local dev.
+      }
+    }),
+  );
+
+  return { memories: [...memoriesById.values()], optionsByMemoryId };
+}
+
+function toInspectorMemoryRecord(record: MemoryRecordSummary): InspectorMemoryRecord {
+  return {
+    memoryRecordId: record.memoryRecordId ?? "",
+    content: record.content?.text ?? "",
+    memoryStrategyId: record.memoryStrategyId ?? "",
+    namespaces: record.namespaces ?? [],
+    createdAt: record.createdAt?.toISOString() ?? "",
+    ...(record.score !== undefined && { score: record.score }),
+    ...(record.metadata && {
+      metadata: Object.fromEntries(
+        Object.entries(record.metadata).map(([key, value]) => [
+          key,
+          value.stringValue ??
+            value.stringListValue ??
+            value.numberValue ??
+            value.dateTimeValue?.toISOString() ??
+            "",
+        ]),
+      ),
+    }),
+  };
 }
 
 async function runRuntimeDev({
