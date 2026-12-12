@@ -137,13 +137,13 @@ jobs:
           aws-region: ${{ inputs.region || vars.E2E_REGION || 'us-east-1' }}
           role-duration-seconds: 7200
           unset-current-credentials: true
-      # box ships only arm64 builds, so only the macOS (Apple silicon) and Linux arm64 runners can run
+      # box has builds for macOS arm64, Linux arm64 and Linux x86-64, so every runner but Windows runs
       # the Box tests. They skip on a runner with no box on PATH.
       - name: Install box
-        if: matrix.name == 'macOS' || matrix.name == 'Linux-arm64'
+        if: matrix.name == 'macOS' || matrix.name == 'Linux-arm64' || matrix.name == 'Linux'
         env:
           # The build's key in boxRelease.json, which pins its archive and SHA-256.
-          BUILD: ${{ matrix.name == 'macOS' && 'darwin' || 'linux' }}
+          BUILD: ${{ matrix.name == 'macOS' && 'darwin' || matrix.name == 'Linux' && 'linuxX64' || 'linux' }}
         run: |
           PIN=src/core/project/backends/boxRelease.json
           REPO=$(jq -er .box.repo "$PIN")
@@ -188,7 +188,7 @@ jobs:
       # Ubuntu 24.04 lets AppArmor stop an unprivileged process from making a user namespace, which
       # `box run` needs for its sandbox. The runner is a throwaway VM.
       - name: Allow user namespaces for box
-        if: matrix.name == 'Linux-arm64'
+        if: matrix.name == 'Linux-arm64' || matrix.name == 'Linux'
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Build CLI
         if: inputs.npmVersion == ''
