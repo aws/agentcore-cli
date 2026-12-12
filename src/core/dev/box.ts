@@ -41,57 +41,61 @@ type BoxDevRunnerConfig = {
   hostLibraries?: readonly string[];
 };
 
-/**
- * The folders a Linux distribution keeps its shared libraries in: the Debian and Ubuntu multiarch
- * folders, and /usr/lib64 of Amazon Linux and Fedora.
- */
-const LINUX_LIBRARY_FOLDERS = [
+/** The multiarch folders Debian and Ubuntu keep their shared libraries in. */
+const MULTIARCH_LIBRARY_FOLDERS = [
   "/usr/lib/x86_64-linux-gnu",
   "/usr/lib/aarch64-linux-gnu",
-  "/usr/lib64",
 ] as const;
 
-/**
- * The folders of {@link LINUX_LIBRARY_FOLDERS} that this Linux machine has, each by its real path
- * (box refuses a grant through a symbolic link); none off Linux.
- */
-export function hostLibraryFolders(platform: NodeJS.Platform = process.platform): string[] {
-  if (platform !== "linux") return [];
-  return LINUX_LIBRARY_FOLDERS.filter((folder) => {
-    try {
-      return statSync(folder).isDirectory() && realpathSync(folder) === folder;
-    } catch {
-      return false;
-    }
-  });
+/** The folder Amazon Linux and Fedora keep their shared libraries in. */
+const LIB64_LIBRARY_FOLDER = "/usr/lib64";
+
+/** Whether `folder` is a directory on this machine by its real path: box refuses a link. */
+function isRealDirectory(folder: string): boolean {
+  try {
+    return statSync(folder).isDirectory() && realpathSync(folder) === folder;
+  } catch {
+    return false;
+  }
 }
 
 /**
- * `profileText`, a dev-time box profile, with a read and an exec grant for the agent on each of
- * `folders`. A CodeZip agent runs on the host's Python, and a native module of its venv, such as
- * tokenizers (which LiteLLM imports) or grpc, links the host's system libraries, such as
- * libstdc++, which box shows the agent only when the profile grants their folder. A folder the
- * agent already reads is left as it is. The local and Runtime profiles do not change.
+ * The folders this Linux machine keeps its shared libraries in, which a CodeZip agent reads under
+ * `agentcore dev`: the multiarch folders on Debian and Ubuntu, else /usr/lib64 (Amazon Linux,
+ * Fedora). Not both: Ubuntu also has a /usr/lib64, which holds only the loader, and a grant on it
+ * there stops the agent's start (H0401). None off Linux.
+ */
+export function hostLibraryFolders(
+  platform: NodeJS.Platform = process.platform,
+  isDirectory: (folder: string) => boolean = isRealDirectory,
+): string[] {
+  if (platform !== "linux") return [];
+  const multiarch = MULTIARCH_LIBRARY_FOLDERS.filter(isDirectory);
+  if (multiarch.length > 0) return multiarch;
+  return isDirectory(LIB64_LIBRARY_FOLDER) ? [LIB64_LIBRARY_FOLDER] : [];
+}
+
+/**
+ * `profileText`, a dev-time box profile, with a read grant for the agent on each of `folders`. A
+ * CodeZip agent runs on the host's Python, and a native module of its venv, such as tokenizers
+ * (which LiteLLM imports) or grpc, loads the host's system libraries, such as libstdc++, which box
+ * shows the agent only when the profile grants their folder. Read is enough to load them; box
+ * refuses exec on /usr/lib64 (B0102). A folder the agent already reads is left as it is. The local
+ * and Runtime profiles do not change.
  */
 export function withHostLibraries(profileText: string, folders: readonly string[]): string {
   if (folders.length === 0) return profileText;
   const profile = parseToml(profileText) as Record<string, any>;
   const agent = (profile.agent ??= {});
   const filesystem = (agent.filesystem ??= {});
-  const named = (grants: unknown[]) =>
-    new Set(grants.map((grant) => (typeof grant === "string" ? grant : (grant as any)?.path)));
-  let changed = false;
-  for (const list of ["read", "exec"] as const) {
-    const grants: unknown[] = Array.isArray(filesystem[list]) ? filesystem[list] : [];
-    const present = named(grants);
-    for (const folder of folders) {
-      if (present.has(folder)) continue;
-      grants.push({ path: folder, optional: true });
-      changed = true;
-    }
-    filesystem[list] = grants;
-  }
-  return changed ? stringifyToml(profile) : profileText;
+  const read: unknown[] = Array.isArray(filesystem.read) ? filesystem.read : [];
+  const present = new Set(
+    read.map((grant) => (typeof grant === "string" ? grant : (grant as any)?.path)),
+  );
+  const added = folders.filter((folder) => !present.has(folder));
+  if (added.length === 0) return profileText;
+  filesystem.read = [...read, ...added.map((path) => ({ path, optional: true }))];
+  return stringifyToml(profile);
 }
 
 /**
