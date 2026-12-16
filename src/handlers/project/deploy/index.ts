@@ -275,6 +275,11 @@ async function delegateV0Deploy(
         "Run `agentcore migrate` to use it with the v1 deploy.",
     );
   }
+  if (savedTarget?.stackName !== undefined || savedTarget?.bootstrapQualifier !== undefined) {
+    throw new ProjectStateError(
+      `Target '${input.target}' uses CDK settings for v1. Run \`agentcore migrate\` before deploying with stackName or bootstrapQualifier.`,
+    );
+  }
   // A migration stopped while writing the files leaves a v0 spec beside a v1 CDK
   // app; the v0 deployer mustn't deploy that.
   await assertNoPendingMigration(input.projectRoot, input.target);

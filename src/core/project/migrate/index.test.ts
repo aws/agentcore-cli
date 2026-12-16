@@ -511,6 +511,19 @@ describe("FsProjectMigrator.plan, deployed stacks", () => {
 describe("deployedTargets", () => {
   const target = { name: "default", account: "998846730471", region: "us-east-1" as const };
 
+  test("uses a configured physical name for legacy state without a name and preserves a recorded binding", () => {
+    const custom = { ...target, stackName: "corp-orders" };
+    expect(
+      deployedTargets("CompatA", [custom], { targets: { default: { resources: {} } } }).targets[0]
+        ?.stackName,
+    ).toBe("corp-orders");
+    expect(
+      deployedTargets("CompatA", [custom], {
+        targets: { default: { resources: { stackName: "legacy-name" } } },
+      }).targets[0]?.stackName,
+    ).toBe("legacy-name");
+  });
+
   test("uses the recorded stack name, or derives v0's", () => {
     expect(deployedTargets("CompatA", [target], F1_DEPLOYED_STATE as never).targets).toEqual([
       { target, stackName: STACK },

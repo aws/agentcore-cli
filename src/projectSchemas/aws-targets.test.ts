@@ -86,3 +86,24 @@ describe("AWS deployment targets", () => {
     );
   });
 });
+
+test("keeps target-specific CDK settings and rejects invalid physical names and qualifiers", () => {
+  const target = {
+    name: "prod",
+    account: "111122223333",
+    region: "us-east-1",
+    stackName: "corp-orders-prod",
+    bootstrapQualifier: "corp-12345",
+  };
+  expect(AwsDeploymentTargetsSchema.parse([target])).toEqual([target]);
+  for (const invalid of [
+    { stackName: "1orders" },
+    { stackName: "a".repeat(129) },
+    { bootstrapQualifier: "" },
+    { bootstrapQualifier: "corp-123456" },
+    { bootstrapQualifier: "Corp-123" },
+    { bootstrapQualifier: "corp_123" },
+  ]) {
+    expect(AwsDeploymentTargetsSchema.safeParse([{ ...target, ...invalid }]).success).toBe(false);
+  }
+});
