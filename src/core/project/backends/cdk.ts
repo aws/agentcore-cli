@@ -90,8 +90,8 @@ import {
   assertPrivateVpcs,
   countDeployableResources,
   stackArtifactForTarget,
-  SYNTH_TARGET_ENV,
   synthCommand,
+  synthEnvironment,
   type StackArtifact,
 } from "./cdk/assembly";
 import {
@@ -435,7 +435,7 @@ export class CdkBackend implements ProjectBackend {
         const lines = createLineSplitter(emit);
         return this.runner(synthCommand(this.assemblyDirectory(project)), {
           cwd: this.cdkDirectory(project),
-          ...(target && { env: { ...process.env, [SYNTH_TARGET_ENV]: target.name } }),
+          env: synthEnvironment(process.env, target?.name),
           onOutput: (chunk) => {
             this.logger.debug(chunk);
             lines.push(chunk);

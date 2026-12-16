@@ -245,7 +245,10 @@ function harness(options: HarnessOptions = {}) {
   const commands: { command: string[]; cwd: string }[] = [];
   /** BUILDX_BUILDER each command ran with, from its env (undefined when inherited). */
   const commandBuilders: { command: string[]; buildxBuilder: string | undefined }[] = [];
-  /** AGENTCORE_SYNTH_TARGET each command ran with (undefined when inherited or unset). */
+  /**
+   * AGENTCORE_SYNTH_TARGET each command ran with: "inherited" when the command took the CLI's own
+   * environment, which may hold a value the user exported.
+   */
   const synthTargets: (string | undefined)[] = [];
   const runs: { operation: CdkOperation; options: CdkRunOptions }[] = [];
   const credentialRegions: string[] = [];
@@ -291,7 +294,7 @@ function harness(options: HarnessOptions = {}) {
     runner: async (command, { cwd, env, onOutput }) => {
       commands.push({ command, cwd });
       commandBuilders.push({ command, buildxBuilder: env?.BUILDX_BUILDER });
-      synthTargets.push(env?.AGENTCORE_SYNTH_TARGET);
+      synthTargets.push(env === undefined ? "inherited" : env.AGENTCORE_SYNTH_TARGET);
       const commandError = options.commandError?.(command);
       if (commandError) throw commandError;
       const commandOutput = options.commandOutput?.(command);
@@ -1809,6 +1812,27 @@ describe("CdkBackend.deploy", () => {
       h.commands.findIndex(({ command }) => command.join(" ") === synthCommand(input).join(" "));
     expect(deployed.synthTargets[synthIndex(deployed)]).toBe(TARGET.name);
     expect(built.synthTargets[synthIndex(built)]).toBeUndefined();
+  });
+
+  test("build drops an AGENTCORE_SYNTH_TARGET the shell sets, and deploy replaces it", async () => {
+    const input = await project();
+    await writeAssembly(input, [TARGET.name, "prod"]);
+    const previous = process.env.AGENTCORE_SYNTH_TARGET;
+    process.env.AGENTCORE_SYNTH_TARGET = "prod";
+    const built = harness();
+    const deployed = harness();
+    try {
+      await collect(built.backend.build(input, NO_BOX_NETWORKS));
+      await collectDeploy(deployed.backend.deploy(input, deployInput()));
+    } finally {
+      if (previous === undefined) delete process.env.AGENTCORE_SYNTH_TARGET;
+      else process.env.AGENTCORE_SYNTH_TARGET = previous;
+    }
+
+    const synthIndex = (h: typeof built) =>
+      h.commands.findIndex(({ command }) => command.join(" ") === synthCommand(input).join(" "));
+    expect(built.synthTargets[synthIndex(built)]).toBeUndefined();
+    expect(deployed.synthTargets[synthIndex(deployed)]).toBe(TARGET.name);
   });
 
   test("names the target when deploy's synth cannot resolve a credential", async () => {
