@@ -165,6 +165,7 @@ import {
   RegionUnsupportedFeatureError,
   ResourceNotFoundError,
   TargetOverrideUnknownResourceError,
+  TargetOverrideValidationError,
 } from "../../errors/errors";
 import { isChinaRegion } from "../partition";
 import z from "zod";
@@ -1589,7 +1590,19 @@ export class FsProjectManager implements ProjectManager {
       throw new InputValidationError(z.prettifyError(next.error), { cause: next.error });
     }
     // Refused before the write, so agentcore.json never holds an override its target cannot deploy.
-    applyTargetOverrides(next.data, input.target);
+    try {
+      applyTargetOverrides(next.data, input.target);
+    } catch (error) {
+      if (!(error instanceof TargetOverrideValidationError)) throw error;
+      // Said apart, or the user would take apart an override that is not what is wrong.
+      const before = preexistingProblem(spec, input.target);
+      if (before === undefined) throw error;
+      throw new TargetOverrideValidationError(
+        `the project is already invalid for target '${input.target}' independent of this ` +
+          `change: ${before.message}`,
+        { cause: before.cause, meta: { ...before.meta, preexisting: true } },
+      );
+    }
     const written = await this.commitSpec(specPath, next.data, undefined);
     return {
       project: { ...project, spec: written },
@@ -3047,4 +3060,17 @@ function hasBoxedRuntime(spec: z.infer<typeof ProjectSpecSchema>): boolean {
   return spec.runtimes.some(
     (runtime) => runtimeRunsInBox(spec, runtime) && runtime.containment !== "PRIVATE_VPC",
   );
+}
+
+/** The validation error the spec gives `target` as it is, before any change; none when it is valid. */
+function preexistingProblem(
+  spec: z.infer<typeof ProjectSpecSchema>,
+  target: string,
+): TargetOverrideValidationError | undefined {
+  try {
+    applyTargetOverrides(spec, target);
+    return undefined;
+  } catch (error) {
+    return error instanceof TargetOverrideValidationError ? error : undefined;
+  }
 }

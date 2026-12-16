@@ -188,6 +188,41 @@ describe("project add target-override", () => {
     expect(await readFile(specPath(projectRoot), "utf-8")).toBe(before);
   });
 
+  test("says when the target was invalid before this change, and writes nothing", async () => {
+    const projectRoot = await projectWithRuntime();
+    const spec = await readSpec(projectRoot);
+    spec.targetOverrides = { prod: { runtimes: { agent: { networkMode: "VPC" } } } };
+    await writeFile(specPath(projectRoot), JSON.stringify(spec, null, 2));
+    const before = await readFile(specPath(projectRoot), "utf-8");
+
+    await expectError(
+      run(["add", "target-override", "--target", "prod", "--tags", "env=prod"]),
+      "the project is already invalid for target 'prod' independent of this change: " +
+        'Target "prod"',
+      TargetOverrideValidationError,
+    );
+    expect(await readFile(specPath(projectRoot), "utf-8")).toBe(before);
+  });
+
+  test("gives no PUBLIC hint for a networkConfig that only lacks VPC mode", async () => {
+    await projectWithRuntime();
+
+    const error = await run([
+      "add",
+      "target-override",
+      "--target",
+      "prod",
+      "--runtime",
+      "agent",
+      "--network-config",
+      JSON.stringify({ subnets: [SUBNET], securityGroups: [SG] }),
+    ]).catch((caught: Error) => caught);
+
+    expect(error).toBeInstanceOf(TargetOverrideValidationError);
+    expect((error as Error).message).not.toContain("remove it first");
+    expect((error as Error).message).not.toContain("cannot unset");
+  });
+
   test("hints how to switch to PUBLIC when the base runtime sets networkConfig", async () => {
     const projectRoot = await projectWithRuntime();
     const spec = await readSpec(projectRoot);
