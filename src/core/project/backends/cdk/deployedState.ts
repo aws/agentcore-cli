@@ -71,6 +71,12 @@ const TargetStateSchema = z
     // target to an exact deployment and lets us detect a delete-and-recreate.
     stackArn: z.string().optional(),
     resources: ResourceStateSchema.optional(),
+    /**
+     * The runtimes the last successful deploy of this target gave a `targetOverrides` entry, so the
+     * next deploy can warn when they lose it. Names only: the values may be account details the
+     * committed file must not copy. Absent when the target overrode no runtime.
+     */
+    targetOverrideRuntimes: z.array(z.string()).optional(),
   })
   .passthrough();
 

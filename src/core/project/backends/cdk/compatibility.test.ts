@@ -197,6 +197,19 @@ describe("assertCdkFeatureSupport", () => {
     );
   });
 
+  test("detects target override support from an exported applyTargetOverrides", async () => {
+    const withOverrides = await cdkPackage("exports.applyTargetOverrides = (spec) => spec;");
+    await expect(
+      assertCdkFeatureSupport(withOverrides, ["target overrides"]),
+    ).resolves.toBeUndefined();
+    await expect(
+      assertCdkFeatureSupport(await cdkPackage(""), ["target overrides"]),
+    ).rejects.toThrow(
+      "This project uses target overrides, which its @aws/agentcore-cdk package does not " +
+        `support; it needs @aws/agentcore-cdk ${CDK_FEATURE_RELEASES["target overrides"]} or newer.`,
+    );
+  });
+
   test("accepts a package that supports every feature the project uses", async () => {
     const directory = await cdkPackage(CONTAINER_LOCAL + CONTAINER_URI);
     await expect(
@@ -256,6 +269,7 @@ describe("assertCdkFeatureSupport", () => {
       "Runtime cpuConfigurations": "1.7.0",
       "merchant payment credentials (Stripe, PayPal, Amazon Pay)": "1.4.0",
       "AwsBilling payment connectors": "1.4.0",
+      "target overrides": "1.8.0",
     });
   });
 
@@ -378,6 +392,18 @@ describe("cdkFeaturesFor", () => {
     expect(
       cdkFeaturesFor({ "runtime/a": "CodeZip" }, { credentials: [], runtimes: [] }),
     ).not.toContain("Runtime cpuConfigurations");
+  });
+  test("requires target overrides only when a target overrides something", () => {
+    const features = (targetOverrides: ProjectSpec["targetOverrides"]) =>
+      cdkFeaturesFor({}, { credentials: [], runtimes: [], targetOverrides });
+    expect(features(undefined)).toEqual([]);
+    expect(features({})).toEqual([]);
+    expect(features({ prod: {} })).toEqual([]);
+    expect(features({ prod: { runtimes: { agent: {} } } })).toEqual([]);
+    expect(features({ prod: { tags: { env: "prod" } } })).toEqual(["target overrides"]);
+    expect(features({ prod: { runtimes: { agent: { networkMode: "PUBLIC" } } } })).toEqual([
+      "target overrides",
+    ]);
   });
   test("derives payment features from merchant credentials and AwsBilling connectors", () => {
     const credential = (provider: "CoinbaseCDP" | "Stripe") =>

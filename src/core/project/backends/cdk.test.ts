@@ -1760,6 +1760,42 @@ describe("CdkBackend.deploy", () => {
     });
   });
 
+  test("records the names of the runtimes the target overrode, and never their values", async () => {
+    const input = await project();
+    input.spec = ProjectSpecSchema.parse({
+      name: "example",
+      version: 2,
+      runtimes: [
+        {
+          name: "agent",
+          build: "CodeZip",
+          entrypoint: "main.py",
+          codeLocation: "app/agent",
+          runtimeVersion: "PYTHON_3_13",
+        },
+      ],
+      targetOverrides: {
+        default: {
+          runtimes: { agent: { envVars: [{ name: "SECRETISH", value: "do-not-copy" }] } },
+        },
+      },
+    });
+    await writeAssembly(input, [TARGET.name]);
+    const statePath = join(input.rootPath, DEPLOYED_STATE_RELATIVE_PATH);
+
+    await collectDeploy(harness().backend.deploy(input, deployInput()));
+    const recorded = await Bun.file(statePath).text();
+    expect(JSON.parse(recorded).targets.default.targetOverrideRuntimes).toEqual(["agent"]);
+    expect(recorded).not.toContain("do-not-copy");
+
+    // Dropping the override clears the record, so the next deploy has nothing to warn about.
+    input.spec = { ...input.spec, targetOverrides: undefined };
+    await collectDeploy(harness().backend.deploy(input, deployInput()));
+    expect(JSON.parse(await Bun.file(statePath).text()).targets.default).not.toHaveProperty(
+      "targetOverrideRuntimes",
+    );
+  });
+
   test("synthesizes only the deployed target's stack, where build synthesizes every target", async () => {
     const input = await project();
     await writeAssembly(input, [TARGET.name, "prod"]);

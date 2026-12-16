@@ -12,6 +12,7 @@ import {
   ProjectStateError,
   RegionUnsupportedFeatureError,
   ResourceNotFoundError,
+  TargetOverrideValidationError,
 } from "../../errors/errors";
 import type { AwsDeploymentTarget } from "../../projectSchemas/aws-targets";
 import {
@@ -1612,6 +1613,7 @@ describe("FsProjectManager.addResource", () => {
         harnesses: unknown[];
         memories?: unknown[];
         agentCoreGateways?: unknown[];
+        targetOverrides?: unknown;
       }) => void,
     ) {
       const specPath = join(project.rootPath, "agentcore", "agentcore.json");
@@ -1681,6 +1683,36 @@ describe("FsProjectManager.addResource", () => {
       const { error } = await deployOutcome(subject, project);
       expect(error).toBeUndefined();
       expect(deployCalls).toHaveLength(1);
+    });
+
+    test("deploy to a China target judges the mounts by the target's overrides", async () => {
+      await inTempDirectory();
+      const { subject, project, deployCalls } = await projectWithTarget(
+        "cn-north-1",
+        undefined,
+        MCP_PYTHON_FASTMCP,
+      );
+      await editSpec(project, (spec) => {
+        spec.runtimes[0]!.networkMode = "PUBLIC";
+        spec.runtimes[0]!.platformVersion = "V2";
+        spec.runtimes[0]!.filesystemConfigurations = [EFS_ACCESS_POINT_MOUNT];
+        spec.targetOverrides = {
+          primary: {
+            runtimes: {
+              mcp_python_fastmcp: {
+                networkMode: "VPC",
+                networkConfig: { subnets: ["subnet-12345678"], securityGroups: ["sg-12345678"] },
+              },
+            },
+          },
+        };
+      });
+
+      const { error } = await deployOutcome(subject, project);
+      expect(error).toBeUndefined();
+      expect(deployCalls).toHaveLength(1);
+      // The backend synthesizes from agentcore.json, so it gets the base spec and its overrides.
+      expect(deployCalls[0]!.project.spec.runtimes[0]!.networkMode).toBe("PUBLIC");
     });
 
     test("deploy to a China target hard-fails on a persisted commercial model provider", async () => {
@@ -2679,6 +2711,98 @@ describe("FsProjectManager.deploy", () => {
     expect(deployed.result).toEqual({
       outputs: { RuntimeArn: "arn:runtime" },
     });
+  });
+
+  test("reports the resolved target with the number of targets, counting a created default", async () => {
+    const root = await inTempDirectory();
+    const subject = deployManager();
+    const reported: [string, number][] = [];
+    const project = await projectWithTargets(root, targets);
+    const generator = (target: string) =>
+      subject.manager.deploy(project, {
+        target,
+        region: "us-east-1",
+        confirmTeardown: async () => false,
+        onTargetResolved: (resolved, count) => reported.push([resolved.name, count]),
+      });
+
+    for await (const _ of generator("prod"));
+    for await (const _ of generator("default"));
+
+    expect(reported).toEqual([
+      ["prod", 2],
+      ["default", 3],
+    ]);
+  });
+
+  test("stops on an override that makes the target's spec invalid, before the backend", async () => {
+    const root = await inTempDirectory();
+    const subject = deployManager();
+    const project = await projectWithTargets(root, targets);
+    project.spec = ProjectSpecSchema.parse({
+      name: "example",
+      version: 2,
+      runtimes: [
+        {
+          name: "agent",
+          build: "CodeZip",
+          entrypoint: "main.py",
+          codeLocation: "app/agent",
+          runtimeVersion: "PYTHON_3_13",
+        },
+      ],
+      targetOverrides: { prod: { runtimes: { agent: { networkMode: "VPC" } } } },
+    });
+
+    const error = await deploy(subject.manager, project, "prod").catch((caught) => caught);
+
+    expect(error).toBeInstanceOf(TargetOverrideValidationError);
+    expect(String(error)).toContain('Target "prod"');
+    expect(String(error)).toContain("networkConfig is required when networkMode is VPC");
+    expect(subject.calls).toEqual([]);
+  });
+
+  test("warns about overrides of targets that are gone or never existed, and still deploys", async () => {
+    const root = await inTempDirectory();
+    const subject = deployManager();
+    const project = await projectWithTargets(root, targets);
+    project.spec = ProjectSpecSchema.parse({
+      name: "example",
+      version: 2,
+      targetOverrides: { old: { tags: { env: "old" } }, prdo: { tags: { env: "prod" } } },
+    });
+    await mkdir(join(root, "agentcore", ".cli"), { recursive: true });
+    await writeFile(
+      join(root, "agentcore", ".cli", "deployed-state.json"),
+      JSON.stringify({
+        targets: {
+          old: { stackArn: "arn:old" },
+          prod: { stackArn: "arn:prod", targetOverrideRuntimes: ["agent"] },
+        },
+      }),
+    );
+
+    const { events } = await deploy(subject.manager, project, "prod");
+
+    expect(events.filter((event) => event.type === "warning")).toEqual([
+      {
+        type: "warning",
+        message: expect.stringContaining(
+          'target "old", which is no longer in aws-targets.json, but its stack is still deployed',
+        ),
+      },
+      {
+        type: "warning",
+        message: expect.stringContaining('target "prdo", which aws-targets.json does not define'),
+      },
+      {
+        type: "warning",
+        message: expect.stringContaining(
+          'Target "prod" was last deployed with overrides for runtime "agent", and now has none',
+        ),
+      },
+    ]);
+    expect(subject.calls).toHaveLength(1);
   });
 
   test("refuses a target a migration hasn't finished, for every caller (CLI, TUI, harness dev)", async () => {
@@ -3781,6 +3905,62 @@ describe("docs-only runtimes", () => {
     }
     expect(again).toEqual([{ type: "step", message: "Building" }]);
     expect(await readFile(specPath, "utf-8")).toBe(before);
+  });
+
+  test("a deploy with target overrides leaves agentcore.json byte-identical", async () => {
+    const deployed: Project[] = [];
+    const { backend } = recordingBackend();
+    backend.deploy = async function* (configured) {
+      deployed.push(configured);
+      yield { type: "step", message: "Deploying" };
+      return { outputs: {} };
+    };
+    const subject = new FsProjectManager({
+      logger: createSilentLogger(),
+      identity: new TestIdentityClient(),
+      enableTransactionSearch: async () => {},
+      backends: { CDK: backend },
+      resolveAccount: async () => "111122223333",
+    });
+    const project = await runAdd(subject, await emptyProject(subject), docsRuntime());
+    await writeFile(join(project.rootPath, "app", "search", "Dockerfile"), "FROM scratch\n");
+    const run = async () => {
+      const fresh = (await subject.resolve({ filePath: project.rootPath }))!;
+      for await (const _ of subject.deploy(fresh, {
+        target: "default",
+        region: "us-east-1",
+        confirmTeardown: async () => false,
+        transactionSearch: false,
+      }));
+    };
+    // The first deploy writes the switch to a Container build, which the next one keeps.
+    await run();
+    const specPath = join(project.rootPath, "agentcore", "agentcore.json");
+    const raw = JSON.parse(await readFile(specPath, "utf-8"));
+    raw.targetOverrides = {
+      default: {
+        tags: { env: "default" },
+        runtimes: {
+          search: {
+            networkMode: "VPC",
+            networkConfig: {
+              subnets: ["subnet-12345678"],
+              securityGroups: ["sg-12345678"],
+              vpcId: "vpc-12345678",
+            },
+            envVars: [{ name: "STAGE", value: "default" }],
+          },
+        },
+      },
+    };
+    await writeFile(specPath, `${JSON.stringify(raw, null, 2)}\n`);
+    const before = await readFile(specPath, "utf-8");
+
+    await run();
+
+    expect(await readFile(specPath, "utf-8")).toBe(before);
+    expect(deployed.at(-1)!.spec.runtimes[0]).not.toHaveProperty("networkMode");
+    expect(deployed.at(-1)!.spec.targetOverrides).toEqual(raw.targetOverrides);
   });
 
   test("deploy switches to a Container build when a Dockerfile appears, before synth", async () => {

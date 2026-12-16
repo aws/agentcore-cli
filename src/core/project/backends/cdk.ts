@@ -57,6 +57,7 @@ import {
 import { withEvents, withOutputEvents } from "../events";
 import type { Logger } from "../../../logging";
 import type { AwsDeploymentTarget } from "../../../projectSchemas/aws-targets";
+import { overriddenRuntimeNames } from "../targetOverrides";
 import type {
   BuildBackendInput,
   DeployBackendInput,
@@ -799,8 +800,10 @@ export class CdkBackend implements ProjectBackend {
     // Persist the deployed stack's ARN so later commands read live resource state
     // from CloudFormation. Merged per target, so deploying one target never drops
     // another's recorded state.
+    const overridden = overriddenRuntimeNames(project.spec, target.name);
     await updateTargetState(this.json, project.rootPath, target.name, {
       stackArn,
+      targetOverrideRuntimes: overridden.length > 0 ? overridden : undefined,
       resources: { bmaSession: undefined },
     });
 

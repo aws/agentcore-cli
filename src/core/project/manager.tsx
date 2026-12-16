@@ -97,6 +97,8 @@ import {
 } from "./templates/boxProfile";
 import { defaultLogTargetNotice } from "./runtimeProfile/rules/additions";
 import { assertRuntimeV2RegionSupported, validateBoxRuntimes } from "./boxValidation";
+import { applyTargetOverrides, targetOverrideWarnings } from "./targetOverrides";
+import { readDeployedState } from "./backends/cdk/deployedState";
 import { BOX_INSTALL_HINT, BOX_RELEASE } from "./backends/boxRelease";
 import { getRuntimeTemplateResolver } from "./templates/runtime";
 import {
@@ -2095,7 +2097,7 @@ export class FsProjectManager implements ProjectManager {
     if (!target && input.target === DEFAULT_TARGET_NAME) {
       // Box runs only on AgentCore Runtime V2, so stop before STS or aws-targets.json.
       assertRuntimeV2RegionSupported(
-        project.spec,
+        applyTargetOverrides(project.spec, DEFAULT_TARGET_NAME),
         { name: DEFAULT_TARGET_NAME, region: input.region },
         { provisioning: true, otherTargets: targets.length > 0 },
       );
@@ -2127,18 +2129,40 @@ export class FsProjectManager implements ProjectManager {
       );
     }
 
-    // Box runs only on AgentCore Runtime V2, so stop before the sync rewrites agentcore.json.
-    assertRuntimeV2RegionSupported(project.spec, target);
+    input.onTargetResolved?.(target, targets.length + (targets.includes(target) ? 0 : 1));
+    const targetName = target.name;
+    // Every check below reads the spec this target deploys (its overrides merged in), as synth
+    // builds it. Every write keeps to the base spec, so no target's values reach agentcore.json.
+    // Box runs only on AgentCore Runtime V2, and an invalid override stops the deploy too, both
+    // before the sync rewrites agentcore.json.
+    assertRuntimeV2RegionSupported(applyTargetOverrides(project.spec, targetName), target);
 
     // Synth reads agentcore.json, so it is brought up to date with the code
     // first; only once the target is known, so a bad --target rewrites nothing.
     const synced = await this.syncRuntimeBuilds(project, { purpose: "deploy" });
     for (const message of synced.messages) yield { type: "step", message };
     // Every runtime of a Box project runs in a box, so stop before anything is written.
-    validateBoxRuntimes(synced.project.spec);
+    validateBoxRuntimes(applyTargetOverrides(synced.project.spec, targetName));
     const boxed = await this.applyBoxNetwork(synced.project, "deploy", target.region);
     yield* boxed.events;
     project = boxed.project;
+    // Again after the sync, which may have changed a runtime's build: an override that suited a
+    // CodeZip build can be invalid for a Container one (vpcId, the CodeBuild security group cap).
+    const effective = applyTargetOverrides(project.spec, targetName);
+    const state = await readDeployedState(this.json, project.rootPath);
+    for (const message of targetOverrideWarnings({
+      spec: project.spec,
+      targetName,
+      targetNames: [...new Set([...targets.map(({ name }) => name), targetName])],
+      deployed: new Map(
+        Object.entries(state.targets).map(([name, recorded]) => [
+          name,
+          recorded.targetOverrideRuntimes ?? [],
+        ]),
+      ),
+    })) {
+      yield { type: "warning", message };
+    }
     // Resolved once, after auto-detection, so the caller (telemetry) and the
     // backend see the build modes this deploy actually uses.
     const { builds: workloadBuilds, local: localWorkloads } = resolveWorkloads(project);
@@ -2150,7 +2174,7 @@ export class FsProjectManager implements ProjectManager {
     // modelProvider (BYO, provider-free, hand-edited, or scaffolded by an
     // older CLI) cannot be classified and only get an informational note.
     if (isChinaRegion(target.region)) {
-      const publicByoMountRuntimes = project.spec.runtimes.filter(hasPublicByoAccessPointMount);
+      const publicByoMountRuntimes = effective.runtimes.filter(hasPublicByoAccessPointMount);
       if (publicByoMountRuntimes.length > 0) {
         throw new RegionUnsupportedFeatureError(
           `Cannot deploy to China region ${target.region}: ` +
@@ -2158,7 +2182,7 @@ export class FsProjectManager implements ProjectManager {
             `PUBLIC EFS or S3 Files access-point mounts. ${PUBLIC_BYO_ACCESS_POINT_MOUNTS_CN_MESSAGE}`,
         );
       }
-      const bmaRuntimes = project.spec.runtimes.filter(
+      const bmaRuntimes = effective.runtimes.filter(
         (runtime) => runtime.bedrockManagedAgents === true,
       );
       if (bmaRuntimes.length > 0) {
@@ -2168,7 +2192,7 @@ export class FsProjectManager implements ProjectManager {
             `Bedrock Managed Agents. ${BMA_CN_MESSAGE}`,
         );
       }
-      const blocked = project.spec.runtimes.filter((runtime) => {
+      const blocked = effective.runtimes.filter((runtime) => {
         if (runtime.modelProvider === undefined) return false;
         // LiteLLM's 'bedrock/' model id prefix routes to Amazon Bedrock —
         // the default when a runtime was scaffolded without --model-id.
@@ -2196,14 +2220,14 @@ export class FsProjectManager implements ProjectManager {
             `model wiring in code, delete its 'modelProvider' field from agentcore.json.`,
         );
       }
-      if (project.spec.harnesses.length > 0) {
+      if (effective.harnesses.length > 0) {
         throw new RegionUnsupportedFeatureError(HARNESS_CN_MESSAGE);
       }
       // Any non-empty spec collection outside the China allowlist fails here
       // with a clear message instead of CloudFormation's opaque "Unrecognized
       // resource types" — including collections added to the spec in the
       // future, which default to blocked until confirmed available there.
-      const present = Object.entries(project.spec).filter(
+      const present = Object.entries(effective).filter(
         ([key, value]) =>
           Array.isArray(value) && value.length > 0 && !CN_SUPPORTED_SPEC_COLLECTIONS.has(key),
       );
@@ -2220,7 +2244,7 @@ export class FsProjectManager implements ProjectManager {
       // The collection check lets Gateways through as a whole; connector-backed
       // Targets inside them (hand-edited, or added before the China target) are
       // refused here with the same message the add gate gives.
-      for (const gateway of project.spec.agentCoreGateways) {
+      for (const gateway of effective.agentCoreGateways) {
         const connector = gateway.targets.find((candidate) => candidate.targetType === "connector");
         if (connector !== undefined) {
           throw new RegionUnsupportedFeatureError(
@@ -2229,7 +2253,7 @@ export class FsProjectManager implements ProjectManager {
           );
         }
       }
-      const unclassified = project.spec.runtimes.filter(
+      const unclassified = effective.runtimes.filter(
         (runtime) =>
           runtime.modelProvider === undefined ||
           // A LiteLLM runtime without a persisted model id (older CLI or

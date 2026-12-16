@@ -253,6 +253,11 @@ export type DeployProjectInput = BuildProjectInput & {
    * agentcore.json and each harness.yaml.
    */
   onWorkloadBuilds?: (builds: WorkloadBuilds) => void;
+  /**
+   * Called once the target resolves, before any check of the project, with the number of
+   * targets aws-targets.json holds, counting a default target this deploy creates.
+   */
+  onTargetResolved?: (target: AwsDeploymentTarget, targetCount: number) => void;
 };
 
 /** How a workload's code reaches AgentCore, as @aws/agentcore-cdk records it. */

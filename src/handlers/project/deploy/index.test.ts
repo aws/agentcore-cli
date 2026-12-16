@@ -496,6 +496,23 @@ describe("project deploy handler", () => {
     });
   });
 
+  test("records no target overrides for a project without any", async () => {
+    const subject = await testDeployCommand({ outputs: {} });
+    await inProjectWithTargets();
+
+    await subject.run();
+
+    await assertMetricEmitted(subject.telemetryFilePath, "cli.command_run", {
+      command_path: "/agentcore/deploy",
+      deploy_target_count: 2,
+      target_overrides_used: false,
+      target_override_runtime_count: 0,
+      target_override_network: false,
+      target_override_env_vars: false,
+      target_override_tags: false,
+    });
+  });
+
   test("counts the build type a runtime deploys with after Dockerfile auto-detection", async () => {
     const subject = await testDeployCommand({ outputs: {} });
     const projectRoot = await inProjectWithTargets();
