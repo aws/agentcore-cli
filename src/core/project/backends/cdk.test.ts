@@ -245,6 +245,8 @@ function harness(options: HarnessOptions = {}) {
   const commands: { command: string[]; cwd: string }[] = [];
   /** BUILDX_BUILDER each command ran with, from its env (undefined when inherited). */
   const commandBuilders: { command: string[]; buildxBuilder: string | undefined }[] = [];
+  /** AGENTCORE_SYNTH_TARGET each command ran with (undefined when inherited or unset). */
+  const synthTargets: (string | undefined)[] = [];
   const runs: { operation: CdkOperation; options: CdkRunOptions }[] = [];
   const credentialRegions: string[] = [];
   const accountCredentials: CdkCredentialProvider[] = [];
@@ -289,6 +291,7 @@ function harness(options: HarnessOptions = {}) {
     runner: async (command, { cwd, env, onOutput }) => {
       commands.push({ command, cwd });
       commandBuilders.push({ command, buildxBuilder: env?.BUILDX_BUILDER });
+      synthTargets.push(env?.AGENTCORE_SYNTH_TARGET);
       const commandError = options.commandError?.(command);
       if (commandError) throw commandError;
       const commandOutput = options.commandOutput?.(command);
@@ -379,6 +382,7 @@ function harness(options: HarnessOptions = {}) {
     credentials,
     runs,
     stackReads,
+    synthTargets,
     transactionSearchRegions,
     templateLoads: () => templateLoads,
     templateCleanups: () => templateCleanups,
@@ -1754,6 +1758,37 @@ describe("CdkBackend.deploy", () => {
         },
       },
     });
+  });
+
+  test("synthesizes only the deployed target's stack, where build synthesizes every target", async () => {
+    const input = await project();
+    await writeAssembly(input, [TARGET.name, "prod"]);
+
+    const deployed = harness();
+    await collectDeploy(deployed.backend.deploy(input, deployInput()));
+    const built = harness();
+    await collect(built.backend.build(input, NO_BOX_NETWORKS));
+
+    const synthIndex = (h: typeof deployed) =>
+      h.commands.findIndex(({ command }) => command.join(" ") === synthCommand(input).join(" "));
+    expect(deployed.synthTargets[synthIndex(deployed)]).toBe(TARGET.name);
+    expect(built.synthTargets[synthIndex(built)]).toBeUndefined();
+  });
+
+  test("names the target when deploy's synth cannot resolve a credential", async () => {
+    const input = await project();
+    const failure = new ProcessFailedError(
+      synthCommand(input),
+      cdkDirectory(input),
+      1,
+      'Credential "gateway-oauth" not found in deployed state',
+    );
+    const subject = harness({ synthError: failure });
+
+    await expect(collectDeploy(subject.backend.deploy(input, deployInput()))).rejects.toThrow(
+      `Deploy to target 'default' cannot resolve credential "gateway-oauth": ` +
+        `${DEPLOYED_STATE_RELATIVE_PATH} records no provider for it under target 'default'.`,
+    );
   });
 
   test("records the CDK-managed BMA role with its runtime ARN for the sample client", async () => {

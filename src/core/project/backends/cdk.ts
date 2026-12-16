@@ -89,10 +89,12 @@ import {
   assertPrivateVpcs,
   countDeployableResources,
   stackArtifactForTarget,
+  SYNTH_TARGET_ENV,
   synthCommand,
   type StackArtifact,
 } from "./cdk/assembly";
 import {
+  DEPLOYED_STATE_RELATIVE_PATH,
   readDeployedState,
   removeTargetState,
   stackReferenceOf,
@@ -404,11 +406,16 @@ export class CdkBackend implements ProjectBackend {
     }
   }
 
+  /**
+   * Synthesizes the CDK app. With `target` (deploy), the app builds only that target's stack: each
+   * stack reads its own credentials from deployed-state.json, so synthesizing every target would
+   * fail on a target that has not been deployed yet. Without it (build), every target's stack.
+   */
   private async *synthesize(
     project: Project,
-    explainUndeployedCredentials: boolean,
     builds: WorkloadBuilds,
     boxNetworks: BuildBackendInput["boxNetworks"],
+    target?: AwsDeploymentTarget,
   ): AsyncGenerator<ProjectEvent, void> {
     for (const message of boxOtelWarnings(project.spec, boxNetworks)) {
       yield { type: "warning", message };
@@ -427,6 +434,7 @@ export class CdkBackend implements ProjectBackend {
         const lines = createLineSplitter(emit);
         return this.runner(synthCommand(this.assemblyDirectory(project)), {
           cwd: this.cdkDirectory(project),
+          ...(target && { env: { ...process.env, [SYNTH_TARGET_ENV]: target.name } }),
           onOutput: (chunk) => {
             this.logger.debug(chunk);
             lines.push(chunk);
@@ -434,9 +442,15 @@ export class CdkBackend implements ProjectBackend {
         }).finally(() => lines.flush());
       });
     } catch (error) {
-      const credentialName = explainUndeployedCredentials
-        ? unresolvedCredentialName(error)
-        : undefined;
+      const credentialName = unresolvedCredentialName(error);
+      if (credentialName && target) {
+        throw new ProjectStateError(
+          `Deploy to target '${target.name}' cannot resolve credential "${credentialName}": ` +
+            `${DEPLOYED_STATE_RELATIVE_PATH} records no provider for it under target ` +
+            `'${target.name}'. Check that the credential is in agentcore.json, then deploy again.`,
+          { cause: error, meta: { credentialName, targetName: target.name } },
+        );
+      }
       if (credentialName) {
         throw new ProjectStateError(
           `Project build cannot resolve credential "${credentialName}" before its first deployment. ` +
@@ -463,7 +477,7 @@ export class CdkBackend implements ProjectBackend {
         dependenciesManaged: !input.disableDependencyManagement,
       },
     );
-    yield* this.synthesize(project, true, builds, input.boxNetworks);
+    yield* this.synthesize(project, builds, input.boxNetworks);
     yield* this.buildLocalImages(project, builds, local);
   }
 
@@ -661,7 +675,7 @@ export class CdkBackend implements ProjectBackend {
     });
 
     // The CDK features were checked before provisioning, above.
-    yield* this.synthesize(project, false, builds, input.boxNetworks);
+    yield* this.synthesize(project, builds, input.boxNetworks, target);
     const assemblyDirectory = this.assemblyDirectory(project);
     const artifact = await stackArtifactForTarget(this.json, assemblyDirectory, target.name);
     // Checked against the stack this deploy is about to update, before teardown
