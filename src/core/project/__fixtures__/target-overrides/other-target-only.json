@@ -1,0 +1,67 @@
+{
+  "description": "Overrides of another target are ignored; the output has no targetOverrides.",
+  "target": "dev",
+  "input": {
+    "name": "MyProject",
+    "version": 2,
+    "managedBy": "CDK",
+    "tags": {
+      "team": "a"
+    },
+    "targetOverrides": {
+      "prod": {
+        "tags": {
+          "team": "b"
+        },
+        "runtimes": {
+          "agent": {
+            "envVars": [
+              {
+                "name": "STAGE",
+                "value": "prod"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "runtimes": [
+      {
+        "name": "agent",
+        "build": "CodeZip",
+        "entrypoint": "main.py",
+        "codeLocation": "app/agent",
+        "runtimeVersion": "PYTHON_3_12",
+        "envVars": [
+          {
+            "name": "STAGE",
+            "value": "dev"
+          }
+        ]
+      }
+    ]
+  },
+  "expected": {
+    "name": "MyProject",
+    "version": 2,
+    "managedBy": "CDK",
+    "tags": {
+      "team": "a"
+    },
+    "runtimes": [
+      {
+        "name": "agent",
+        "build": "CodeZip",
+        "entrypoint": "main.py",
+        "codeLocation": "app/agent",
+        "runtimeVersion": "PYTHON_3_12",
+        "envVars": [
+          {
+            "name": "STAGE",
+            "value": "dev"
+          }
+        ]
+      }
+    ]
+  }
+}

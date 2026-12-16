@@ -1,0 +1,34 @@
+{
+  "description": "VPC mode without networkConfig fails for the target.",
+  "target": "prod",
+  "input": {
+    "name": "MyProject",
+    "version": 2,
+    "managedBy": "CDK",
+    "targetOverrides": {
+      "prod": {
+        "runtimes": {
+          "agent": {
+            "networkMode": "VPC"
+          }
+        }
+      }
+    },
+    "runtimes": [
+      {
+        "name": "agent",
+        "build": "CodeZip",
+        "entrypoint": "main.py",
+        "codeLocation": "app/agent",
+        "runtimeVersion": "PYTHON_3_12"
+      }
+    ]
+  },
+  "error": {
+    "kind": "validation",
+    "messageIncludes": [
+      "Target \"prod\"",
+      "networkConfig is required when networkMode is VPC"
+    ]
+  }
+}

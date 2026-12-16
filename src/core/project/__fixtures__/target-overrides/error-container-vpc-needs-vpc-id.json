@@ -1,0 +1,42 @@
+{
+  "description": "A Container build in VPC mode needs vpcId per target.",
+  "target": "prod",
+  "input": {
+    "name": "MyProject",
+    "version": 2,
+    "managedBy": "CDK",
+    "targetOverrides": {
+      "prod": {
+        "runtimes": {
+          "agent": {
+            "networkMode": "VPC",
+            "networkConfig": {
+              "subnets": [
+                "subnet-0a0a0a0a"
+              ],
+              "securityGroups": [
+                "sg-0d0d0d0d"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "runtimes": [
+      {
+        "name": "agent",
+        "build": "Container",
+        "entrypoint": "main.py",
+        "codeLocation": "app/agent",
+        "runtimeVersion": "PYTHON_3_12"
+      }
+    ]
+  },
+  "error": {
+    "kind": "validation",
+    "messageIncludes": [
+      "Target \"prod\"",
+      "networkConfig.vpcId is required for Container builds in VPC mode"
+    ]
+  }
+}

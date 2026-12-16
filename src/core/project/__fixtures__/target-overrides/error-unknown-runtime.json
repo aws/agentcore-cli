@@ -1,0 +1,36 @@
+{
+  "description": "An override for a runtime not in runtimes[] names the target and the runtime.",
+  "target": "prod",
+  "input": {
+    "name": "MyProject",
+    "version": 2,
+    "managedBy": "CDK",
+    "targetOverrides": {
+      "prod": {
+        "runtimes": {
+          "ghost": {
+            "tags": {
+              "a": "b"
+            }
+          }
+        }
+      }
+    },
+    "runtimes": [
+      {
+        "name": "agent",
+        "build": "CodeZip",
+        "entrypoint": "main.py",
+        "codeLocation": "app/agent",
+        "runtimeVersion": "PYTHON_3_12"
+      }
+    ]
+  },
+  "error": {
+    "kind": "unknownRuntime",
+    "messageIncludes": [
+      "Target \"prod\"",
+      "\"ghost\""
+    ]
+  }
+}

@@ -1,0 +1,219 @@
+import { z } from "zod";
+import { TargetOverrideUnknownResourceError, TargetOverrideValidationError } from "../../errors";
+import { ProjectSpecSchema, type ProjectSpec } from "../../projectSchemas/project";
+import type { EnvVar, NetworkConfig, ProjectRuntime } from "../../projectSchemas/runtime";
+import type { Tags } from "../../projectSchemas/tags";
+import type {
+  RuntimeOverride,
+  TargetOverride,
+  TargetOverrides,
+} from "../../projectSchemas/target-overrides";
+
+/** The spec one target deploys: never carries `targetOverrides`. */
+export type EffectiveSpec = Omit<ProjectSpec, "targetOverrides">;
+
+/**
+ * The spec `targetName` deploys: agentcore.json with that target's block of `targetOverrides`
+ * merged in, re-validated against the whole project schema, and without `targetOverrides`.
+ * Mirrors `applyTargetOverrides` of @aws/agentcore-cdk, which synth runs on the same input, and
+ * the two share their test fixtures, so a deploy check here judges what synth will build.
+ *
+ * Merge rules: `networkMode` replaces; `networkConfig` merges field by field, and its arrays
+ * replace whole; `envVars` merge by name, keeping base order and appending new names; `tags`
+ * merge by key. An empty override value (`{}`, `[]`) changes nothing, and adds no field the base
+ * lacks. The input is never mutated.
+ */
+export function applyTargetOverrides(spec: ProjectSpec, targetName: string): EffectiveSpec {
+  const { targetOverrides, ...base } = structuredClone(spec);
+  const override = targetOverrides?.[targetName];
+  if (override === undefined) return base;
+
+  for (const runtimeName of Object.keys(override.runtimes ?? {})) {
+    if (!base.runtimes.some((runtime) => runtime.name === runtimeName)) {
+      throw new TargetOverrideUnknownResourceError(
+        `Target "${targetName}" overrides runtime "${runtimeName}", but agentcore.json has no ` +
+          `runtime of that name. Remove the override with 'agentcore remove target-override ` +
+          `--target ${targetName} --runtime ${runtimeName}'.`,
+        { meta: { targetName, runtimeName } },
+      );
+    }
+  }
+  const merged = {
+    ...base,
+    ...(!isEmpty(override.tags) && { tags: mergeTags(base.tags, override.tags!) }),
+    runtimes: base.runtimes.map((runtime) => {
+      const runtimeOverride = override.runtimes?.[runtime.name];
+      return runtimeOverride === undefined ? runtime : overrideRuntime(runtime, runtimeOverride);
+    }),
+  };
+  const parsed = ProjectSpecSchema.safeParse(merged);
+  if (!parsed.success) {
+    throw new TargetOverrideValidationError(
+      `Target "${targetName}": agentcore.json with this target's overrides is invalid:\n` +
+        z.prettifyError(parsed.error),
+      { cause: parsed.error, meta: { targetName } },
+    );
+  }
+  return parsed.data;
+}
+
+/** The runtimes that `targetName` overrides with at least one field, in agentcore.json order. */
+export function overriddenRuntimeNames(spec: ProjectSpec, targetName: string): string[] {
+  const runtimes = spec.targetOverrides?.[targetName]?.runtimes ?? {};
+  return spec.runtimes
+    .map((runtime) => runtime.name)
+    .filter((name) => overridesSomething(runtimes[name]));
+}
+
+/** Whether any target's block changes anything. */
+export function hasTargetOverrides(spec: Pick<ProjectSpec, "targetOverrides">): boolean {
+  return Object.values(spec.targetOverrides ?? {}).some(
+    (override) =>
+      !isEmpty(override.tags) || Object.values(override.runtimes ?? {}).some(overridesSomething),
+  );
+}
+
+/** Whether a runtime override changes anything: it has a field with a value that is not empty. */
+export function overridesSomething(runtime: RuntimeOverride | undefined): boolean {
+  return Object.values(runtime ?? {}).some(
+    (value) => typeof value === "string" || !isEmpty(value as object | undefined),
+  );
+}
+
+/** What deploy knows about the targets when it checks the overrides. */
+export type TargetOverrideWarningInput = {
+  spec: ProjectSpec;
+  /** The target being deployed. */
+  targetName: string;
+  /** Every target in aws-targets.json, with the default target deploy may just have created. */
+  targetNames: readonly string[];
+  /** For each target in deployed-state.json, the runtimes its last deploy overrode. */
+  deployed: ReadonlyMap<string, readonly string[]>;
+};
+
+/**
+ * The warnings deploy gives about overrides that no longer do what they did. None stops the
+ * deploy: an override for a missing target is harmless, and the user may have dropped one on
+ * purpose.
+ */
+export function targetOverrideWarnings(input: TargetOverrideWarningInput): string[] {
+  const { spec, targetName, targetNames, deployed } = input;
+  const declared = new Set(targetNames);
+  const warnings: string[] = [];
+  for (const name of Object.keys(spec.targetOverrides ?? {})) {
+    if (declared.has(name)) continue;
+    warnings.push(
+      deployed.has(name)
+        ? `agentcore.json has targetOverrides for target "${name}", which is no longer in ` +
+            `aws-targets.json, but its stack is still deployed. The overrides apply to no deploy; ` +
+            `remove them with 'agentcore remove target-override --target ${name}'.`
+        : `agentcore.json has targetOverrides for target "${name}", which aws-targets.json does ` +
+            `not define, so they apply to no deploy. Check the target name.`,
+    );
+  }
+  // Phase 1 compares only whether runtime overrides exist, never their values, which deployed
+  // state does not record.
+  const previously = deployed.get(targetName) ?? [];
+  if (previously.length > 0 && overriddenRuntimeNames(spec, targetName).length === 0) {
+    warnings.push(
+      `Target "${targetName}" was last deployed with overrides for ` +
+        `${previously.map((name) => `runtime "${name}"`).join(", ")}, and now has none: this ` +
+        `deploy gives ${previously.length === 1 ? "it" : "them"} the configuration in ` +
+        `agentcore.json.`,
+    );
+  }
+  return warnings;
+}
+
+/**
+ * `patch` merged into the override block `existing` by the rules `applyTargetOverrides` merges an
+ * override into the base with, so adding to an override reads the same as overriding the base.
+ */
+export function mergeTargetOverride(
+  existing: TargetOverride | undefined,
+  patch: TargetOverride,
+): TargetOverride {
+  const runtimes = { ...existing?.runtimes };
+  for (const [name, runtimePatch] of Object.entries(patch.runtimes ?? {})) {
+    const current = runtimes[name] ?? {};
+    runtimes[name] = {
+      ...current,
+      ...(runtimePatch.networkMode !== undefined && { networkMode: runtimePatch.networkMode }),
+      ...(runtimePatch.networkConfig !== undefined && {
+        networkConfig: { ...current.networkConfig, ...runtimePatch.networkConfig },
+      }),
+      ...(runtimePatch.envVars !== undefined && {
+        envVars: mergeEnvVars(current.envVars, runtimePatch.envVars),
+      }),
+      ...(runtimePatch.tags !== undefined && { tags: mergeTags(current.tags, runtimePatch.tags) }),
+    };
+  }
+  const tags = patch.tags !== undefined ? mergeTags(existing?.tags, patch.tags) : existing?.tags;
+  return {
+    ...(tags !== undefined && { tags }),
+    ...(Object.keys(runtimes).length > 0 && { runtimes }),
+  };
+}
+
+/**
+ * `overrides` without the runtime overrides `drop` names, and without the objects that leaves
+ * empty; undefined when nothing is left. An override of a runtime agentcore.json no longer has
+ * stops every deploy of its target, so removing a runtime removes its overrides too.
+ */
+export function dropRuntimeOverrides(
+  overrides: TargetOverrides | undefined,
+  drop: (runtimeName: string) => boolean,
+): TargetOverrides | undefined {
+  if (overrides === undefined) return undefined;
+  const kept: TargetOverrides = {};
+  for (const [target, block] of Object.entries(overrides)) {
+    const runtimes = Object.fromEntries(
+      Object.entries(block.runtimes ?? {}).filter(
+        ([name, runtime]) => !drop(name) && Object.keys(runtime).length > 0,
+      ),
+    );
+    const next = {
+      ...(block.tags !== undefined && { tags: block.tags }),
+      ...(Object.keys(runtimes).length > 0 && { runtimes }),
+    };
+    if (Object.keys(next).length > 0) kept[target] = next;
+  }
+  return Object.keys(kept).length > 0 ? kept : undefined;
+}
+
+function overrideRuntime(runtime: ProjectRuntime, override: RuntimeOverride): ProjectRuntime {
+  return {
+    ...runtime,
+    ...(override.networkMode !== undefined && { networkMode: override.networkMode }),
+    ...(!isEmpty(override.networkConfig) && {
+      // Partial until validation: a field the base lacks and the override omits stays absent, and
+      // the re-validation then reports it against this target.
+      networkConfig: { ...runtime.networkConfig, ...override.networkConfig } as NetworkConfig,
+    }),
+    ...(!isEmpty(override.envVars) && {
+      envVars: mergeEnvVars(runtime.envVars, override.envVars!),
+    }),
+    ...(!isEmpty(override.tags) && { tags: mergeTags(runtime.tags, override.tags!) }),
+  };
+}
+
+function isEmpty(value: object | undefined): boolean {
+  return value === undefined || Object.keys(value).length === 0;
+}
+
+function mergeEnvVars(base: readonly EnvVar[] | undefined, override: readonly EnvVar[]): EnvVar[] {
+  const values = new Map(override.map(({ name, value }) => [name, value]));
+  const merged = (base ?? []).map(({ name, value }) => ({
+    name,
+    value: values.get(name) ?? value,
+  }));
+  const present = new Set(merged.map(({ name }) => name));
+  for (const [name, value] of values) {
+    if (!present.has(name)) merged.push({ name, value });
+  }
+  return merged;
+}
+
+function mergeTags(base: Tags | undefined, override: Tags): Tags {
+  return { ...base, ...override };
+}

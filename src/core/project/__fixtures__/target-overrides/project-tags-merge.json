@@ -1,0 +1,49 @@
+{
+  "description": "Project tags merge by key; the override value wins.",
+  "target": "prod",
+  "input": {
+    "name": "MyProject",
+    "version": 2,
+    "managedBy": "CDK",
+    "tags": {
+      "team": "a",
+      "cost": "1"
+    },
+    "targetOverrides": {
+      "prod": {
+        "tags": {
+          "cost": "2",
+          "env": "prod"
+        }
+      }
+    },
+    "runtimes": [
+      {
+        "name": "agent",
+        "build": "CodeZip",
+        "entrypoint": "main.py",
+        "codeLocation": "app/agent",
+        "runtimeVersion": "PYTHON_3_12"
+      }
+    ]
+  },
+  "expected": {
+    "name": "MyProject",
+    "version": 2,
+    "managedBy": "CDK",
+    "tags": {
+      "team": "a",
+      "cost": "2",
+      "env": "prod"
+    },
+    "runtimes": [
+      {
+        "name": "agent",
+        "build": "CodeZip",
+        "entrypoint": "main.py",
+        "codeLocation": "app/agent",
+        "runtimeVersion": "PYTHON_3_12"
+      }
+    ]
+  }
+}

@@ -1,0 +1,45 @@
+{
+  "description": "A target named like an Object.prototype member, with no block, gets the base spec.",
+  "target": "constructor",
+  "input": {
+    "name": "MyProject",
+    "version": 2,
+    "managedBy": "CDK",
+    "tags": {
+      "team": "a"
+    },
+    "targetOverrides": {
+      "prod": {
+        "tags": {
+          "env": "prod"
+        }
+      }
+    },
+    "runtimes": [
+      {
+        "name": "agent",
+        "build": "CodeZip",
+        "entrypoint": "main.py",
+        "codeLocation": "app/agent",
+        "runtimeVersion": "PYTHON_3_12"
+      }
+    ]
+  },
+  "expected": {
+    "name": "MyProject",
+    "version": 2,
+    "managedBy": "CDK",
+    "tags": {
+      "team": "a"
+    },
+    "runtimes": [
+      {
+        "name": "agent",
+        "build": "CodeZip",
+        "entrypoint": "main.py",
+        "codeLocation": "app/agent",
+        "runtimeVersion": "PYTHON_3_12"
+      }
+    ]
+  }
+}

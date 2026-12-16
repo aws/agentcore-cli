@@ -16,6 +16,7 @@ import { OnlineEvalConfigSchema } from "./online-eval-config";
 import { PaymentManagerSchema } from "./payment";
 import { PolicyEngineSchema } from "./policy";
 import { TagsSchema, TEMPLATE_TAG_KEY } from "./tags";
+import { TargetOverridesSchema } from "./target-overrides";
 import { uniqueBy } from "./zod-util";
 import { z } from "zod";
 export const ManagedBySchema = z.enum(["CDK"]).default("CDK");
@@ -192,6 +193,12 @@ export const ProjectSpecSchema = z
       .superRefine(uniqueNames("config bundle")),
     harnesses: z.array(HarnessRegistryEntrySchema).default([]).superRefine(uniqueNames("harness")),
     payments: z.array(PaymentManagerSchema).optional().superRefine(uniqueNames("payment manager")),
+    /**
+     * Per deployment target values that replace or merge into the fields above when that target
+     * deploys. Only deploy reads them: `applyTargetOverrides` folds a target's block into the spec
+     * and re-validates the result, so a rule such as "VPC needs networkConfig" holds per target.
+     */
+    targetOverrides: TargetOverridesSchema.optional(),
   })
   .strict()
   .superRefine((spec, ctx) => {

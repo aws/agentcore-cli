@@ -1,0 +1,59 @@
+{
+  "description": "Runtime tags merge by key; project tags are untouched.",
+  "target": "prod",
+  "input": {
+    "name": "MyProject",
+    "version": 2,
+    "managedBy": "CDK",
+    "tags": {
+      "team": "a"
+    },
+    "targetOverrides": {
+      "prod": {
+        "runtimes": {
+          "agent": {
+            "tags": {
+              "tier": "2",
+              "env": "prod"
+            }
+          }
+        }
+      }
+    },
+    "runtimes": [
+      {
+        "name": "agent",
+        "build": "CodeZip",
+        "entrypoint": "main.py",
+        "codeLocation": "app/agent",
+        "runtimeVersion": "PYTHON_3_12",
+        "tags": {
+          "owner": "x",
+          "tier": "1"
+        }
+      }
+    ]
+  },
+  "expected": {
+    "name": "MyProject",
+    "version": 2,
+    "managedBy": "CDK",
+    "tags": {
+      "team": "a"
+    },
+    "runtimes": [
+      {
+        "name": "agent",
+        "build": "CodeZip",
+        "entrypoint": "main.py",
+        "codeLocation": "app/agent",
+        "runtimeVersion": "PYTHON_3_12",
+        "tags": {
+          "owner": "x",
+          "tier": "2",
+          "env": "prod"
+        }
+      }
+    ]
+  }
+}

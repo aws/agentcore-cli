@@ -1,0 +1,53 @@
+{
+  "description": "A Container build in VPC mode allows at most 5 security groups per target.",
+  "target": "prod",
+  "input": {
+    "name": "MyProject",
+    "version": 2,
+    "managedBy": "CDK",
+    "targetOverrides": {
+      "prod": {
+        "runtimes": {
+          "agent": {
+            "networkConfig": {
+              "securityGroups": [
+                "sg-00000001",
+                "sg-00000002",
+                "sg-00000003",
+                "sg-00000004",
+                "sg-00000005",
+                "sg-00000006"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "runtimes": [
+      {
+        "name": "agent",
+        "build": "Container",
+        "entrypoint": "main.py",
+        "codeLocation": "app/agent",
+        "runtimeVersion": "PYTHON_3_12",
+        "networkMode": "VPC",
+        "networkConfig": {
+          "subnets": [
+            "subnet-0a0a0a0a"
+          ],
+          "securityGroups": [
+            "sg-0d0d0d0d"
+          ],
+          "vpcId": "vpc-01010101"
+        }
+      }
+    ]
+  },
+  "error": {
+    "kind": "validation",
+    "messageIncludes": [
+      "Target \"prod\"",
+      "at most 5 security groups"
+    ]
+  }
+}

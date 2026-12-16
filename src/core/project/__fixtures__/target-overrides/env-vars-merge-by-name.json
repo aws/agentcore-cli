@@ -1,0 +1,82 @@
+{
+  "description": "envVars merge by name: base order is kept, the override value wins, new names are appended.",
+  "target": "prod",
+  "input": {
+    "name": "MyProject",
+    "version": 2,
+    "managedBy": "CDK",
+    "targetOverrides": {
+      "prod": {
+        "runtimes": {
+          "agent": {
+            "envVars": [
+              {
+                "name": "D",
+                "value": "4"
+              },
+              {
+                "name": "B",
+                "value": "20"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "runtimes": [
+      {
+        "name": "agent",
+        "build": "CodeZip",
+        "entrypoint": "main.py",
+        "codeLocation": "app/agent",
+        "runtimeVersion": "PYTHON_3_12",
+        "envVars": [
+          {
+            "name": "A",
+            "value": "1"
+          },
+          {
+            "name": "B",
+            "value": "2"
+          },
+          {
+            "name": "C",
+            "value": "3"
+          }
+        ]
+      }
+    ]
+  },
+  "expected": {
+    "name": "MyProject",
+    "version": 2,
+    "managedBy": "CDK",
+    "runtimes": [
+      {
+        "name": "agent",
+        "build": "CodeZip",
+        "entrypoint": "main.py",
+        "codeLocation": "app/agent",
+        "runtimeVersion": "PYTHON_3_12",
+        "envVars": [
+          {
+            "name": "A",
+            "value": "1"
+          },
+          {
+            "name": "B",
+            "value": "20"
+          },
+          {
+            "name": "C",
+            "value": "3"
+          },
+          {
+            "name": "D",
+            "value": "4"
+          }
+        ]
+      }
+    ]
+  }
+}
