@@ -206,13 +206,26 @@ describe("project add target-override", () => {
       TargetOverrideUnknownResourceError,
     ],
     [
+      "empty environment variables",
+      ["--target", "prod", "--runtime", "agent", "--environment-variables", "{}"],
+      "--environment-variables is empty: nothing to override",
+    ],
+    [
+      "an empty network config",
+      ["--target", "prod", "--runtime", "agent", "--network-config", "{}"],
+      "--network-config is empty: nothing to override",
+    ],
+    ["empty tags", ["--target", "prod", "--tags", "{}"], "nothing to override"],
+    [
       "a networkConfig key outside the schema",
       ["--target", "prod", "--runtime", "agent", "--network-config", '{"subnet":["x"]}'],
       "subnet",
     ],
   ])("rejects %s", async (_label, extra, message, errorType = InputValidationError) => {
-    await projectWithRuntime();
+    const projectRoot = await projectWithRuntime();
+    const before = await readFile(specPath(projectRoot), "utf-8");
 
     await expectError(run(["add", "target-override", ...extra]), message, errorType);
+    expect(await readFile(specPath(projectRoot), "utf-8")).toBe(before);
   });
 });

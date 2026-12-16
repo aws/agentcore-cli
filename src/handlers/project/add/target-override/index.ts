@@ -73,11 +73,23 @@ export const createAddTargetOverrideHandler = (config: AddProjectResourceConfig)
         "environment-variables",
         flags["environment-variables"],
       );
+      const networkConfig = parseJsonFlag<unknown>("network-config", flags["network-config"]);
+      // An empty value overrides nothing (deploy ignores it), so reporting it as an override,
+      // and writing it, would say something that is not so.
+      const empty = (
+        [
+          ["--network-config", networkConfig],
+          ["--environment-variables", environmentVariables],
+          ["--tags", tags],
+        ] as const
+      ).find(
+        ([, value]) =>
+          value !== null && typeof value === "object" && Object.keys(value).length === 0,
+      );
+      if (empty) throw new InputValidationError(`${empty[0]} is empty: nothing to override`);
       const runtimeOverride: Record<string, unknown> = {
         ...(flags["network-mode"] !== undefined && { networkMode: flags["network-mode"] }),
-        ...(flags["network-config"] !== undefined && {
-          networkConfig: parseJsonFlag("network-config", flags["network-config"]),
-        }),
+        ...(networkConfig !== undefined && { networkConfig }),
         ...(environmentVariables !== undefined && {
           envVars: toEnvironmentVariables(environmentVariables),
         }),
