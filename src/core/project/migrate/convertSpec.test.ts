@@ -323,6 +323,55 @@ describe("convertSpec kept names", () => {
     ]);
   });
 
+  test("pins a policy engine whose ID suffix contains an underscore", () => {
+    const state = f1State();
+    state.targets.default!.resources!.policyEngines!.CompatAPE!.policyEngineId =
+      "CompatA_CompatAPE-hyqbqd2t_l";
+    const { pins, problems } = convertSpec(f1(), state);
+    expect(problems).toEqual([]);
+    expect(pins.find((pin) => pin.resourceType === "policy-engine")).toEqual({
+      resourceType: "policy-engine",
+      name: "CompatAPE",
+      value: "CompatA_CompatAPE",
+      targets: ["default"],
+    });
+  });
+
+  test("still reports a policy engine deployed under a different name", () => {
+    const state = f1State();
+    state.targets.default!.resources!.policyEngines!.CompatAPE!.policyEngineId =
+      "Renamed_Engine-hyqbqd2t_l";
+    const { pins, problems } = convertSpec(f1(), state);
+    expect(pins.some((pin) => pin.resourceType === "policy-engine")).toBe(false);
+    expect(problems).toEqual([
+      {
+        file: "agentcore/agentcore.json",
+        path: "policy-engine CompatAPE",
+        message:
+          "deployed as 'Renamed_Engine-hyqbqd2t_l', which doesn't match the name 'CompatA_CompatAPE' " +
+          "v0 would have given it, so its name can't be kept safely",
+      },
+    ]);
+  });
+
+  test("rejects an uppercase policy engine suffix, which the service never issues", () => {
+    const state = f1State();
+    state.targets.default!.resources!.policyEngines!.CompatAPE!.policyEngineId =
+      "CompatA_CompatAPE-XMUUZ2HDNB";
+    expect(convertSpec(f1(), state).problems.map((problem) => problem.path)).toEqual([
+      "policy-engine CompatAPE",
+    ]);
+  });
+
+  test("keeps rejecting an underscore in the suffix for other resource types", () => {
+    const state = f1State();
+    state.targets.default!.resources!.runtimes!.CompatAAgent!.runtimeId =
+      "CompatA_CompatAAgent-abcde_2345";
+    expect(convertSpec(f1(), state).problems.map((problem) => problem.path)).toEqual([
+      "runtime CompatAAgent",
+    ]);
+  });
+
   test("reports a deployed ID that doesn't match the derived name instead of pinning it", () => {
     const state = f1State();
     state.targets.default!.resources!.runtimes!.CompatAAgent!.runtimeId = "Renamed_Agent-abc";
