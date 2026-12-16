@@ -10,6 +10,7 @@ import {
   RESERVED_BUILD_ARG_KEYS,
 } from "../../../projectSchemas/runtime";
 import { HarnessSpecSchema } from "../../../projectSchemas/harness";
+import { CONTAINER_TEMPLATE_BUILDS } from "../shortcuts";
 
 export const ADVANCED = "Advanced:";
 
@@ -98,6 +99,26 @@ export const RuntimeBuildConfigSchema = z
 export const HarnessBuildConfigSchema = z
   .strictObject({ build: HarnessSpecSchema.shape.build, ...buildFields })
   .superRefine((data, ctx) => checkBuildFields(data, ctx, "Container"));
+
+/**
+ * `create --build-config`: a container template ships its Dockerfile and build context, so only
+ * the build can change, from CodeBuild (Container) to a local build (ContainerLocal).
+ */
+export const CreateTemplateBuildConfigSchema = z.strictObject({
+  build: z.enum(CONTAINER_TEMPLATE_BUILDS),
+});
+
+export function createTemplateBuildConfigFlag() {
+  return flag(
+    "build-config",
+    "advanced build settings (JSON object): build (Container or ContainerLocal). Only for " +
+      "container templates, which scaffold their own Dockerfile. Container builds the image in " +
+      "CodeBuild (the template's default); ContainerLocal builds it on this machine with a local " +
+      'container tool. Example: \'{"build":"ContainerLocal"}\'',
+    z.string().optional(),
+    { group: ADVANCED },
+  );
+}
 
 export function buildConfigFlag(builds: string, extraKeys = "") {
   return flag(
