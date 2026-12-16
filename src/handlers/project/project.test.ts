@@ -256,6 +256,137 @@ describe("project create", () => {
     },
   );
 
+  test.each([
+    ["agent-python-strands-container", "ContainerLocal"],
+    ["environment-python-bma", "ContainerLocal"],
+    ["agent-python-strands-container", "Container"],
+  ])(
+    "create --template %s --build-config build %s scaffolds a runtime with that build",
+    async (template, build) => {
+      const { path: directory, cleanup } = await inTempDirectory();
+      cleanups.push(cleanup);
+      await run([
+        "create",
+        "--name",
+        "LocalApp",
+        "--template",
+        template,
+        "--build-config",
+        JSON.stringify({ build }),
+        "--skip-install",
+        "--skip-git",
+      ]);
+
+      const projectRoot = join(directory, "LocalApp");
+      const spec = await Bun.file(join(projectRoot, "agentcore", "agentcore.json")).json();
+      expect(spec.runtimes).toHaveLength(1);
+      expect(spec.runtimes[0]).toMatchObject({ name: "agent", build, dockerfile: "Dockerfile" });
+      expect(existsSync(join(projectRoot, "app", "agent", "Dockerfile"))).toBe(true);
+    },
+  );
+
+  test.each([
+    ['{"build":"CodeZip"}', 'expected one of "Container"|"ContainerLocal"'],
+    ['{"build":"ContainerLocal","dockerfile":"Dockerfile"}', '"dockerfile"'],
+    ["{}", 'expected one of "Container"|"ContainerLocal"'],
+  ])(
+    "create --build-config %s on a container template is refused",
+    async (buildConfig, message) => {
+      const { path: directory, cleanup } = await inTempDirectory();
+      cleanups.push(cleanup);
+      await expect(
+        run([
+          "create",
+          "--name",
+          "LocalApp",
+          "--template",
+          "agent-python-strands-container",
+          "--build-config",
+          buildConfig,
+          "--skip-install",
+          "--skip-git",
+        ]),
+      ).rejects.toThrow(message);
+      expect(existsSync(join(directory, "LocalApp"))).toBe(false);
+    },
+  );
+
+  test.each(["agent-python-strands-container", "environment-python-bma"])(
+    "create --template %s with ContainerLocal differs from Container only in build",
+    async (template) => {
+      const { path: directory, cleanup } = await inTempDirectory();
+      cleanups.push(cleanup);
+      const specs: Record<string, unknown>[] = [];
+      for (const build of ["Container", "ContainerLocal"]) {
+        const name = `${build}App`;
+        await run([
+          "create",
+          "--name",
+          name,
+          "--template",
+          template,
+          "--build-config",
+          JSON.stringify({ build }),
+          "--skip-install",
+          "--skip-git",
+        ]);
+        const spec = await Bun.file(join(directory, name, "agentcore", "agentcore.json")).json();
+        delete spec.name;
+        for (const runtime of spec.runtimes) delete runtime.build;
+        specs.push(spec);
+      }
+      expect(JSON.stringify(specs[1]).replaceAll("ContainerLocalApp", "ContainerApp")).toBe(
+        JSON.stringify(specs[0]),
+      );
+    },
+  );
+
+  test("create --template without --build-config keeps the template's build", async () => {
+    const { path: directory, cleanup } = await inTempDirectory();
+    cleanups.push(cleanup);
+    await run([
+      "create",
+      "--name",
+      "CodeBuildApp",
+      "--template",
+      "agent-python-strands-container",
+      "--skip-install",
+      "--skip-git",
+    ]);
+
+    const spec = await Bun.file(
+      join(directory, "CodeBuildApp", "agentcore", "agentcore.json"),
+    ).json();
+    expect(spec.runtimes[0].build).toBe("Container");
+  });
+
+  test.each([
+    "agent-python-strands",
+    "agent-typescript-strands",
+    "agent-python-strands-box-container",
+    "empty",
+  ])("create --template %s --build-config is refused and writes nothing", async (template) => {
+    const { path: directory, cleanup } = await inTempDirectory();
+    cleanups.push(cleanup);
+    await expect(
+      run([
+        "create",
+        "--name",
+        "LocalApp",
+        "--template",
+        template,
+        "--build-config",
+        '{"build":"ContainerLocal"}',
+        "--skip-install",
+        "--skip-git",
+      ]),
+    ).rejects.toThrow(
+      "--build-config needs a container template: agent-python-strands-container, " +
+        "environment-python-bma.",
+    );
+    expect(existsSync(join(directory, "LocalApp"))).toBe(false);
+  });
+
   test("an API key and an API key ARN are mutually exclusive on the harness path", () => {
     expect(() =>
       resolveScaffoldHarnessInput({
