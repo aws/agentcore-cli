@@ -140,9 +140,12 @@ export const createAddTargetOverrideHandler = (config: AddProjectResourceConfig)
           ...(notes.length > 0 && { notes }),
         },
         () => {
-          const of = flags.runtime === undefined ? "project" : `runtime '${flags.runtime}'`;
+          const what =
+            flags.runtime === undefined
+              ? "project tags"
+              : `${fields.join(", ")} of runtime '${flags.runtime}'`;
           config.io.stderr.write(
-            `overrode ${fields.join(", ")} of ${of} for target '${flags.target}' in '${project.name}'\n`,
+            `overrode ${what} for target '${flags.target}' in project '${project.name}'\n`,
           );
           for (const note of notes) config.io.stderr.write(`${note}\n`);
         },

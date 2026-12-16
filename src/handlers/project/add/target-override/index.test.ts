@@ -128,7 +128,7 @@ describe("project add target-override", () => {
     expect((await readSpec(projectRoot)).targetOverrides).toEqual({
       prod: { tags: { env: "prod" } },
     });
-    expect(io.stderr()).toBe("overrode tags of project for target 'prod' in 'TestProject'");
+    expect(io.stderr()).toBe("overrode project tags for target 'prod' in project 'TestProject'");
   });
 
   test("--json returns the target's block as written", async () => {

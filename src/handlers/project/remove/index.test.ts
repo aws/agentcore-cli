@@ -952,7 +952,9 @@ describe("project remove target-override", () => {
       networkMode: "VPC",
       networkConfig: VPC,
     });
-    expect(io.stderr()).toBe("removed tags of runtime 'agent' for target 'prod' from project");
+    expect(io.stderr()).toBe(
+      "removed tags of runtime 'agent' for target 'prod' in project 'TestProject'",
+    );
   });
 
   test("removes the objects a removal leaves empty", async () => {
@@ -968,8 +970,9 @@ describe("project remove target-override", () => {
   test("--field tags without --runtime removes the project tags override", async () => {
     const projectRoot = await projectWithOverrides();
 
-    await run(["remove", "target-override", "--target", "prod", "--field", "tags"]);
+    const { io } = await run(["remove", "target-override", "--target", "prod", "--field", "tags"]);
 
+    expect(io.stderr()).toBe("removed project tags for target 'prod' in project 'TestProject'");
     expect((await projectSpec(projectRoot)).targetOverrides.prod).not.toHaveProperty("tags");
   });
 

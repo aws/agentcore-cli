@@ -266,11 +266,15 @@ async function removeTargetOverride(
       ...(notes.length > 0 && { notes }),
     },
     () => {
-      const what = [
-        flags.field ?? "the override",
-        ...(flags.runtime !== undefined ? [`of runtime '${flags.runtime}'`] : []),
-      ].join(" ");
-      config.io.stderr.write(`removed ${what} for target '${flags.target}' from project\n`);
+      const what =
+        flags.runtime !== undefined
+          ? `${flags.field ?? "the override"} of runtime '${flags.runtime}'`
+          : flags.field !== undefined
+            ? "project tags"
+            : "every override";
+      config.io.stderr.write(
+        `removed ${what} for target '${flags.target}' in project '${project.name}'\n`,
+      );
       for (const note of notes) config.io.stderr.write(`${note}\n`);
     },
   );
