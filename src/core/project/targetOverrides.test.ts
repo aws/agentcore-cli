@@ -34,6 +34,8 @@ const FIXTURE_SHA256: Record<string, string> = {
     "2c3ba65c2430be22bc3269f61f774bdb1e21e0a5ac83acd702cd32ca19eeeb0d",
   "error-partial-network-config.json":
     "6199f009b27a8f928e41aaa01b61979e5cd9cc7715e7c181f19db5b7d9374c68",
+  "error-public-override-of-vpc-base-keeps-network-config.json":
+    "2e02bdcbf03c3701771fbebbe66a6521044ad936604e6f11aa9904bfd16f7b62",
   "error-unknown-runtime.json": "5649f70c5535b5b0e2ac870881a48d2d4b1be03ed8741004a23a223839a25fb3",
   "error-vpc-needs-network-config.json":
     "4df1501381bbf2889bb23357f6de163408721a99d96d67b3e66e064a2a491207",
@@ -226,17 +228,6 @@ describe("applyTargetOverrides", () => {
     ],
   ])("refuses %s in agentcore.json", (_, targetOverrides) => {
     expect(() => spec(targetOverrides)).toThrow("Unrecognized key");
-  });
-
-  test("cannot take networkConfig away: PUBLIC over a VPC base is invalid for that target", () => {
-    const input = ProjectSpecSchema.parse({
-      ...spec(),
-      runtimes: [{ ...spec().runtimes[0]!, networkMode: "VPC", networkConfig: VPC }],
-      targetOverrides: { dev: { runtimes: { agent: { networkMode: "PUBLIC" } } } },
-    });
-    expect(() => applyTargetOverrides(input, "dev")).toThrow(
-      "networkConfig is only allowed when networkMode is VPC",
-    );
   });
 
   test("refuses a target name that is not a deployment target name", () => {
