@@ -3988,6 +3988,56 @@ describe("docs-only runtimes", () => {
     expect(deployed.at(-1)!.spec.targetOverrides).toEqual(raw.targetOverrides);
   });
 
+  test("a deploy whose sync rewrites agentcore.json writes no override value into the base", async () => {
+    const { backend } = recordingBackend();
+    const subject = new FsProjectManager({
+      logger: createSilentLogger(),
+      identity: new TestIdentityClient(),
+      enableTransactionSearch: async () => {},
+      backends: { CDK: backend },
+      resolveAccount: async () => "111122223333",
+    });
+    const project = await runAdd(subject, await emptyProject(subject), docsRuntime());
+    const specPath = join(project.rootPath, "agentcore", "agentcore.json");
+    const raw = JSON.parse(await readFile(specPath, "utf-8"));
+    const targetOverrides = {
+      default: {
+        tags: { stage: "override-stage" },
+        runtimes: {
+          search: {
+            networkMode: "VPC",
+            networkConfig: {
+              subnets: ["subnet-12345678"],
+              securityGroups: ["sg-12345678"],
+              vpcId: "vpc-12345678",
+            },
+            envVars: [{ name: "OVERRIDE_ONLY", value: "override-value" }],
+          },
+        },
+      },
+    };
+    raw.targetOverrides = targetOverrides;
+    await writeFile(specPath, JSON.stringify(raw, null, 2));
+    // The sync switches the runtime to a Container build, so this deploy rewrites the file.
+    await writeFile(join(project.rootPath, "app", "search", "Dockerfile"), "FROM scratch\n");
+
+    const fresh = (await subject.resolve({ filePath: project.rootPath }))!;
+    for await (const _ of subject.deploy(fresh, {
+      target: "default",
+      region: "us-east-1",
+      confirmTeardown: async () => false,
+      transactionSearch: false,
+    }));
+
+    const after = JSON.parse(await readFile(specPath, "utf-8"));
+    expect(after.runtimes[0].build).toBe("Container");
+    expect(after.runtimes[0]).not.toHaveProperty("networkMode");
+    expect(after.runtimes[0]).not.toHaveProperty("networkConfig");
+    expect(after.runtimes[0]).not.toHaveProperty("envVars");
+    expect(after).not.toHaveProperty("tags");
+    expect(after.targetOverrides).toEqual(targetOverrides);
+  });
+
   test("deploy switches to a Container build when a Dockerfile appears, before synth", async () => {
     const deployed: Project[] = [];
     const { backend } = recordingBackend();

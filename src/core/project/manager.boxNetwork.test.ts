@@ -2290,6 +2290,69 @@ describe("build writes the Bedrock and Memory targets for the region it builds f
 });
 
 describe("deploy writes the Box network before the backend deploys", () => {
+  test("writes the base config only, when the target has overrides", async () => {
+    const backend: ProjectBackend = {
+      async *build() {},
+      async *deploy() {
+        yield { type: "step", message: "deploying" };
+        return { outputs: {} };
+      },
+      async resolveDeployedResources() {
+        return [];
+      },
+      async resolveProjectResources() {
+        return [];
+      },
+    };
+    const { manager, root, box } = await strandsProject({
+      backends: { CDK: backend },
+      env: { GITHUB_TOKEN: "ghp_123" },
+    });
+    box.answer = shows({ github: GITHUB });
+    await writeFile(
+      path(root, "agentcore/aws-targets.json"),
+      JSON.stringify([{ name: "primary", account: "111122223333", region: "eu-west-1" }]),
+    );
+    await editProfile(root, { tables: GITHUB_ROUTE });
+    const raw = JSON.parse(await text(root, SPEC));
+    const runtime = raw.runtimes[0].name as string;
+    const targetOverrides = {
+      primary: {
+        tags: { stage: "override-stage" },
+        runtimes: {
+          [runtime]: {
+            envVars: [{ name: "OVERRIDE_ONLY", value: "override-value" }],
+            tags: { stage: "override-stage" },
+          },
+        },
+      },
+    };
+    raw.targetOverrides = targetOverrides;
+    await writeFile(path(root, SPEC), JSON.stringify(raw, null, 2));
+    const before = JSON.parse(await text(root, SPEC));
+
+    const project = (await manager.resolve({ filePath: root })) as Project;
+    await drain(
+      manager.deploy(project, {
+        target: "primary",
+        region: "us-west-2",
+        confirmTeardown: async () => false,
+      }),
+    );
+
+    const after = JSON.parse(await text(root, SPEC));
+    // The Box network was written, so this deploy did rewrite agentcore.json ...
+    expect(after.agentCoreGateways).not.toEqual(before.agentCoreGateways);
+    // ... and wrote the overrides back as they were, merged into nothing.
+    expect(after.targetOverrides).toEqual(targetOverrides);
+    // The Box network may add to the runtime (its telemetry policy), but not the target's values.
+    expect(after.runtimes[0].envVars).toEqual(before.runtimes[0].envVars);
+    expect(after.runtimes[0].tags).toEqual(before.runtimes[0].tags);
+    expect(after.tags).toEqual(before.tags);
+    const { targetOverrides: _overrides, ...base } = after;
+    expect(JSON.stringify(base)).not.toContain("override-");
+  });
+
   test("with no earlier build, declares the credential, seeds its key, and hands the backend the models", async () => {
     const calls: { project: Project; input: DeployBackendInput }[] = [];
     const backend: ProjectBackend = {
