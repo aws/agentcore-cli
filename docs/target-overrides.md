@@ -41,8 +41,10 @@ in, an environment variable that names the stage, a cost-allocation tag. `target
 
 `agentcore deploy --target prod` deploys `agent` in the VPC with `STAGE=prod`, and tags the
 project's resources `team=orders` and `env=prod`. `agentcore deploy --target dev` deploys the base
-spec. `agentcore.json` itself never changes: deploy merges the overrides in memory, for that
-target only.
+spec. Deploy merges a target's overrides in memory, for that target only, and never writes them
+into the base config. Deploy can still rewrite `agentcore.json` for other reasons (a runtime's
+build settings re-derived from its code, a Box project's gateway targets); those writes change
+only the base config, and leave `targetOverrides` as it was.
 
 ## What can be overridden
 
@@ -134,9 +136,12 @@ nothing.
 Target overrides need an `@aws/agentcore-cdk` that exports `applyTargetOverrides`. Build and
 deploy check for it, and stop with the version to install when the project's CDK package is older.
 
-Deploy synthesizes only the stack of the target it deploys (it sets `AGENTCORE_SYNTH_TARGET` for
-synth), so a target that has never been deployed does not stop the deploy of another.
-`agentcore build` still synthesizes every target.
+Deploy sets `AGENTCORE_SYNTH_TARGET` for synth, so that a target that has never been deployed
+does not stop the deploy of another. The CDK app honors it, synthesizing only the deployed target's
+stack, from the `@aws/agentcore-cdk` release that exports `applyTargetOverrides`; with an older
+pin in `agentcore/cdk/package.json`, synth ignores it and still builds every target.
+`agentcore build` and `agentcore migrate` always synthesize every target, and ignore a value of
+`AGENTCORE_SYNTH_TARGET` set in your shell.
 
 ## Adding an overridable field
 
