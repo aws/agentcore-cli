@@ -3,6 +3,7 @@ import { DeploymentTargetNameSchema } from "./aws-targets";
 import { NetworkModeSchema } from "./constants";
 import { AgentNameSchema, EnvVarSchema, NetworkConfigSchema } from "./runtime";
 import { TagsSchema } from "./tags";
+import { uniqueBy } from "./zod-util";
 
 /**
  * The runtime fields one deployment target can set differently from agentcore.json. Phase 1
@@ -14,7 +15,15 @@ export const RuntimeOverrideSchema = z.strictObject({
   networkMode: NetworkModeSchema.optional(),
   // Partial so a target can swap only its subnets or security groups and keep the base vpcId.
   networkConfig: z.strictObject(NetworkConfigSchema.partial().shape).optional(),
-  envVars: z.array(z.strictObject(EnvVarSchema.shape)).optional(),
+  envVars: z
+    .array(z.strictObject(EnvVarSchema.shape))
+    .superRefine(
+      uniqueBy<{ name: string }>(
+        ({ name }) => name,
+        (name) => `Duplicate environment variable name: ${name}`,
+      ),
+    )
+    .optional(),
   tags: TagsSchema.optional(),
 });
 export type RuntimeOverride = z.infer<typeof RuntimeOverrideSchema>;

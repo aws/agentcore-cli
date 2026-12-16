@@ -182,7 +182,7 @@ describe("project add target-override", () => {
         "--network-mode",
         "VPC",
       ]),
-      'Target "prod": agentcore.json with this target\'s overrides is invalid',
+      'Target "prod": agentcore.json with targetOverrides.prod merged in is invalid',
       TargetOverrideValidationError,
     );
     expect(await readFile(specPath(projectRoot), "utf-8")).toBe(before);

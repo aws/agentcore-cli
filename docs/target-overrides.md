@@ -56,8 +56,9 @@ Each target's block takes these keys, and no others:
 | `runtimes.<name>.envVars`       | Merged by `name`: an override value wins in the base's place, new names go last.   |
 | `runtimes.<name>.tags`          | Runtime tags. Merged by key.                                                       |
 
-A runtime is named by its `name` in `runtimes`. An unknown key anywhere in an override is an error.
-An empty block does nothing.
+A runtime is named by its `name` in `runtimes`. An unknown key anywhere in an override is an error, and so is an
+environment variable named twice in one override. An empty value (`{}`, `[]`) changes nothing and
+adds no field the base lacks, and an empty block does nothing.
 
 An override cannot remove a field. A base runtime with `networkMode: "VPC"` and a `networkConfig`
 cannot be overridden to `PUBLIC`, because `networkConfig` is only allowed in VPC mode. Put the
@@ -69,9 +70,8 @@ Deploy checks the spec each target deploys, its overrides merged in, against the
 the base spec, and names the target in the error:
 
 ```
-Target "prod": agentcore.json with this target's overrides is invalid:
-✖ networkConfig is required when networkMode is VPC
-  → at runtimes[0].networkConfig
+Target "prod": agentcore.json with targetOverrides.prod merged in is invalid. Fix targetOverrides.prod or the base config it overrides:
+  - runtime "agent".networkConfig: networkConfig is required when networkMode is VPC
 ```
 
 So a rule such as "VPC mode needs `networkConfig`", or "a Container build in VPC mode needs

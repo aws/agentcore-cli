@@ -4,7 +4,7 @@ import { enclosingProjectRoot, isV0Project } from "../../../core/project/fsUtils
 import { declaresNothingDeployable } from "../../../core/project/spec";
 import { runV0Deploy, type V0DeployRunner } from "../../../core/project/legacy/deploy";
 import { assertNoPendingMigration } from "../../../core/project/migrate/journal";
-import { overridesSomething } from "../../../core/project/targetOverrides";
+import { overridesSomething, targetOverrideOf } from "../../../core/project/targetOverrides";
 import {
   LegacyDeployError,
   LegacyDeployWarningExit,
@@ -197,7 +197,7 @@ export function recordTargetOverrideUsage(
   targetName: string,
   targetCount: number,
 ): void {
-  const override = project.spec.targetOverrides?.[targetName];
+  const override = targetOverrideOf(project.spec, targetName);
   const runtimes = Object.values(override?.runtimes ?? {}).filter(overridesSomething);
   const projectTags = Object.keys(override?.tags ?? {}).length > 0;
   ctx.value(CommandRunMetricEventKey)?.setAttributes({

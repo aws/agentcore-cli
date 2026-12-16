@@ -104,6 +104,8 @@ import {
   applyTargetOverrides,
   dropRuntimeOverrides,
   mergeTargetOverride,
+  ownValue,
+  targetOverrideOf,
   targetOverrideWarnings,
 } from "./targetOverrides";
 import { readDeployedState } from "./backends/cdk/deployedState";
@@ -1570,7 +1572,7 @@ export class FsProjectManager implements ProjectManager {
         );
       }
     }
-    const override = mergeTargetOverride(spec.targetOverrides?.[input.target], input.override);
+    const override = mergeTargetOverride(targetOverrideOf(spec, input.target), input.override);
     const next = ProjectSpecSchema.safeParse({
       ...spec,
       targetOverrides: { ...spec.targetOverrides, [input.target]: override },
@@ -1583,7 +1585,7 @@ export class FsProjectManager implements ProjectManager {
     const written = await this.commitSpec(specPath, next.data, undefined);
     return {
       project: { ...project, spec: written },
-      override: written.targetOverrides?.[input.target],
+      override: targetOverrideOf(written, input.target),
       notices: [],
     };
   }
@@ -1597,7 +1599,7 @@ export class FsProjectManager implements ProjectManager {
     const spec = await this.json.read(specPath, ProjectSpecSchema);
     const { target, runtime, field } = input;
     const overrides = structuredClone(spec.targetOverrides ?? {});
-    const block = overrides[target];
+    const block = targetOverrideOf({ targetOverrides: overrides }, target);
     if (block === undefined) {
       throw new ResourceNotFoundError(`target '${target}' has no overrides in this project`);
     }
@@ -1614,7 +1616,7 @@ export class FsProjectManager implements ProjectManager {
         delete block.tags;
       }
     } else {
-      const runtimeOverride = block.runtimes?.[runtime];
+      const runtimeOverride = ownValue(block.runtimes, runtime);
       if (runtimeOverride === undefined) {
         throw new ResourceNotFoundError(
           `target '${target}' has no override for runtime '${runtime}'`,
@@ -1643,7 +1645,7 @@ export class FsProjectManager implements ProjectManager {
     }
     return {
       project: { ...project, spec: written },
-      override: written.targetOverrides?.[target],
+      override: targetOverrideOf(written, target),
       notices,
     };
   }

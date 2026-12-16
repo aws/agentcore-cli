@@ -1,4 +1,3 @@
-import { z } from "zod";
 import { TargetOverrideUnknownResourceError, TargetOverrideValidationError } from "../../errors";
 import { ProjectSpecSchema, type ProjectSpec } from "../../projectSchemas/project";
 import type { EnvVar, NetworkConfig, ProjectRuntime } from "../../projectSchemas/runtime";
@@ -25,44 +24,71 @@ export type EffectiveSpec = Omit<ProjectSpec, "targetOverrides">;
  */
 export function applyTargetOverrides(spec: ProjectSpec, targetName: string): EffectiveSpec {
   const { targetOverrides, ...base } = structuredClone(spec);
-  const override = targetOverrides?.[targetName];
+  // A target can be named like an Object.prototype member ("toString", "constructor").
+  const override = ownValue(targetOverrides, targetName);
   if (override === undefined) return base;
 
   for (const runtimeName of Object.keys(override.runtimes ?? {})) {
     if (!base.runtimes.some((runtime) => runtime.name === runtimeName)) {
       throw new TargetOverrideUnknownResourceError(
-        `Target "${targetName}" overrides runtime "${runtimeName}", but agentcore.json has no ` +
-          `runtime of that name. Remove the override with 'agentcore remove target-override ` +
-          `--target ${targetName} --runtime ${runtimeName}'.`,
+        `Target "${targetName}": targetOverrides.${targetName}.runtimes names the runtime ` +
+          `"${runtimeName}", but the project has no runtime of that name. Remove the override ` +
+          `with 'agentcore remove target-override --target ${targetName} --runtime ${runtimeName}'.`,
         { meta: { targetName, runtimeName } },
       );
     }
   }
-  const merged = {
+  const merged: EffectiveSpec = {
     ...base,
     ...(!isEmpty(override.tags) && { tags: mergeTags(base.tags, override.tags!) }),
     runtimes: base.runtimes.map((runtime) => {
-      const runtimeOverride = override.runtimes?.[runtime.name];
+      const runtimeOverride = ownValue(override.runtimes, runtime.name);
       return runtimeOverride === undefined ? runtime : overrideRuntime(runtime, runtimeOverride);
     }),
   };
+  // Validated only: the merge is returned, not the parse output, so the result holds no default
+  // the input lacked, as @aws/agentcore-cdk returns it.
   const parsed = ProjectSpecSchema.safeParse(merged);
   if (!parsed.success) {
+    const runtimeNames = merged.runtimes.map((runtime) => runtime.name);
     throw new TargetOverrideValidationError(
-      `Target "${targetName}": agentcore.json with this target's overrides is invalid:\n` +
-        z.prettifyError(parsed.error),
+      `Target "${targetName}": agentcore.json with targetOverrides.${targetName} merged in is ` +
+        `invalid. Fix targetOverrides.${targetName} or the base config it overrides:\n` +
+        parsed.error.issues
+          .map((issue) => `  - ${issuePath(issue.path, runtimeNames)}: ${issue.message}`)
+          .join("\n"),
       { cause: parsed.error, meta: { targetName } },
     );
   }
-  return parsed.data;
+  return merged;
+}
+
+/**
+ * `runtimes[2].networkConfig` points into the merged spec, which the user never sees; the runtime's
+ * name is what they look up in the base config and in the override block. Same as the CDK library.
+ */
+function issuePath(path: readonly PropertyKey[], runtimeNames: readonly string[]): string {
+  const [head, index, ...rest] = path;
+  const name = head === "runtimes" && typeof index === "number" ? runtimeNames[index] : undefined;
+  const segments = name === undefined ? path : [`runtime "${name}"`, ...rest];
+  if (segments.length === 0) return "root";
+  return segments
+    .map((segment, i) =>
+      typeof segment === "number"
+        ? `[${segment}]`
+        : i === 0
+          ? String(segment)
+          : `.${String(segment)}`,
+    )
+    .join("");
 }
 
 /** The runtimes that `targetName` overrides with at least one field, in agentcore.json order. */
 export function overriddenRuntimeNames(spec: ProjectSpec, targetName: string): string[] {
-  const runtimes = spec.targetOverrides?.[targetName]?.runtimes ?? {};
+  const runtimes = targetOverrideOf(spec, targetName)?.runtimes ?? {};
   return spec.runtimes
     .map((runtime) => runtime.name)
-    .filter((name) => overridesSomething(runtimes[name]));
+    .filter((name) => overridesSomething(ownValue(runtimes, name)));
 }
 
 /** Whether any target's block changes anything. */
@@ -135,7 +161,7 @@ export function mergeTargetOverride(
 ): TargetOverride {
   const runtimes = { ...existing?.runtimes };
   for (const [name, runtimePatch] of Object.entries(patch.runtimes ?? {})) {
-    const current = runtimes[name] ?? {};
+    const current = ownValue(runtimes, name) ?? {};
     runtimes[name] = {
       ...current,
       ...(runtimePatch.networkMode !== undefined && { networkMode: runtimePatch.networkMode }),
@@ -216,4 +242,23 @@ function mergeEnvVars(base: readonly EnvVar[] | undefined, override: readonly En
 
 function mergeTags(base: Tags | undefined, override: Tags): Tags {
   return { ...base, ...override };
+}
+
+/** The block of `targetName`, looked up as an own key so "toString" names a target, not a method. */
+export function targetOverrideOf(
+  spec: Pick<ProjectSpec, "targetOverrides">,
+  targetName: string,
+): TargetOverride | undefined {
+  return ownValue(spec.targetOverrides, targetName);
+}
+
+/**
+ * `record[key]` when it is an own key. Target and runtime names are user-chosen, and a runtime may
+ * well be called `constructor`, which a plain lookup would find on Object.prototype.
+ */
+export function ownValue<T>(
+  record: Readonly<Record<string, T>> | undefined,
+  key: string,
+): T | undefined {
+  return record !== undefined && Object.hasOwn(record, key) ? record[key] : undefined;
 }
