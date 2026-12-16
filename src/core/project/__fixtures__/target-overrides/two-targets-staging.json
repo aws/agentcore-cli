@@ -1,0 +1,96 @@
+{
+  "description": "Only the staging block applies; alpha, project tags and the prod block are untouched.",
+  "target": "staging",
+  "input": {
+    "name": "MyProject",
+    "version": 2,
+    "managedBy": "CDK",
+    "tags": {
+      "team": "a"
+    },
+    "targetOverrides": {
+      "prod": {
+        "tags": {
+          "env": "prod"
+        },
+        "runtimes": {
+          "alpha": {
+            "envVars": [
+              {
+                "name": "STAGE",
+                "value": "prod"
+              }
+            ]
+          }
+        }
+      },
+      "staging": {
+        "runtimes": {
+          "beta": {
+            "tags": {
+              "tier": "2"
+            }
+          }
+        }
+      }
+    },
+    "runtimes": [
+      {
+        "name": "alpha",
+        "build": "CodeZip",
+        "entrypoint": "main.py",
+        "codeLocation": "app/alpha",
+        "runtimeVersion": "PYTHON_3_12",
+        "envVars": [
+          {
+            "name": "STAGE",
+            "value": "dev"
+          }
+        ]
+      },
+      {
+        "name": "beta",
+        "build": "CodeZip",
+        "entrypoint": "main.py",
+        "codeLocation": "app/beta",
+        "runtimeVersion": "PYTHON_3_12",
+        "tags": {
+          "tier": "1"
+        }
+      }
+    ]
+  },
+  "expected": {
+    "name": "MyProject",
+    "version": 2,
+    "managedBy": "CDK",
+    "tags": {
+      "team": "a"
+    },
+    "runtimes": [
+      {
+        "name": "alpha",
+        "build": "CodeZip",
+        "entrypoint": "main.py",
+        "codeLocation": "app/alpha",
+        "runtimeVersion": "PYTHON_3_12",
+        "envVars": [
+          {
+            "name": "STAGE",
+            "value": "dev"
+          }
+        ]
+      },
+      {
+        "name": "beta",
+        "build": "CodeZip",
+        "entrypoint": "main.py",
+        "codeLocation": "app/beta",
+        "runtimeVersion": "PYTHON_3_12",
+        "tags": {
+          "tier": "2"
+        }
+      }
+    ]
+  }
+}

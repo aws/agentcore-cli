@@ -31,8 +31,12 @@ import type {
   RemoveResourceInput,
   RemoveResourceResult,
   RemovedGateway,
+  RemovedTargetOverride,
   RemoveResourcesResult,
   ScaffoldRuntimeInput,
+  AddTargetOverrideInput,
+  RemoveTargetOverrideInput,
+  TargetOverrideResult,
 } from "../../handlers/project/types";
 import { RESOURCE_LABELS } from "../../handlers/project/types";
 import type { Logger } from "../../logging";
@@ -97,6 +101,17 @@ import {
 } from "./templates/boxProfile";
 import { defaultLogTargetNotice } from "./runtimeProfile/rules/additions";
 import { assertRuntimeV2RegionSupported, validateBoxRuntimes } from "./boxValidation";
+import {
+  applyTargetOverrides,
+  droppedRuntimeOverrides,
+  dropRuntimeOverrides,
+  mergeTargetOverride,
+  ownValue,
+  targetOverrideOf,
+  targetOverrideWarnings,
+} from "./targetOverrides";
+import { readDeployedState, stackReferenceOf } from "./backends/cdk/deployedState";
+import { declaresNothingDeployable } from "./spec";
 import { BOX_INSTALL_HINT, BOX_RELEASE } from "./backends/boxRelease";
 import { getRuntimeTemplateResolver } from "./templates/runtime";
 import {
@@ -150,6 +165,8 @@ import {
   ProjectStateError,
   RegionUnsupportedFeatureError,
   ResourceNotFoundError,
+  TargetOverrideUnknownResourceError,
+  TargetOverrideValidationError,
 } from "../../errors/errors";
 import { isChinaRegion } from "../partition";
 import z from "zod";
@@ -1351,6 +1368,7 @@ export class FsProjectManager implements ProjectManager {
     let newSpec: unknown;
     let removedResource = input;
     let removedGateways: RemovedGateway[] = [];
+    let removedTargetOverrides: RemovedTargetOverride[] = [];
     let notices: string[] = [];
     if (input.resourceType === "policy") {
       const candidates = existingProjectSpec.policyEngines.filter((engine) =>
@@ -1477,6 +1495,17 @@ export class FsProjectManager implements ProjectManager {
       // A gateway bound to the runtime (each Box gateway is) goes with the runtime, and its
       // targets go too. A gateway bound to a runtime that does not exist fails validation.
       if (input.resourceType === "runtime" && removed) {
+        removedTargetOverrides = droppedRuntimeOverrides(
+          existingProjectSpec.targetOverrides,
+          (name) => name === input.name,
+        );
+        newSpec = {
+          ...(newSpec as object),
+          targetOverrides: dropRuntimeOverrides(
+            existingProjectSpec.targetOverrides,
+            (name) => name === input.name,
+          ),
+        };
         const gateways = existingProjectSpec.agentCoreGateways;
         const bound = gateways.filter((gateway) => gateway.boundRuntime === input.name);
         removedGateways = bound.map(({ name, targets }) => ({ name, targetCount: targets.length }));
@@ -1533,6 +1562,116 @@ export class FsProjectManager implements ProjectManager {
       removedEnvKeys,
       removedResource,
       removedGateways,
+      removedTargetOverrides,
+      notices,
+    };
+  }
+
+  public async addTargetOverride(
+    project: Project,
+    input: AddTargetOverrideInput,
+  ): Promise<TargetOverrideResult> {
+    assertV1Project(project, "add");
+    const specPath = this.getProjectSpecPath(project);
+    const spec = await this.json.read(specPath, ProjectSpecSchema);
+    for (const runtime of Object.keys(input.override.runtimes ?? {})) {
+      if (!spec.runtimes.some(({ name }) => name === runtime)) {
+        throw new TargetOverrideUnknownResourceError(
+          `no runtime named '${runtime}' exists in this project`,
+          { meta: { targetName: input.target, runtimeName: runtime } },
+        );
+      }
+    }
+    const override = mergeTargetOverride(targetOverrideOf(spec, input.target), input.override);
+    const next = ProjectSpecSchema.safeParse({
+      ...spec,
+      targetOverrides: { ...spec.targetOverrides, [input.target]: override },
+    });
+    if (!next.success) {
+      throw new InputValidationError(z.prettifyError(next.error), { cause: next.error });
+    }
+    // Refused before the write, so agentcore.json never holds an override its target cannot deploy.
+    try {
+      applyTargetOverrides(next.data, input.target);
+    } catch (error) {
+      if (!(error instanceof TargetOverrideValidationError)) throw error;
+      // Said apart, or the user would take apart an override that is not what is wrong.
+      const before = preexistingProblem(spec, input.target);
+      if (before === undefined) throw error;
+      throw new TargetOverrideValidationError(
+        `the project is already invalid for target '${input.target}' independent of this ` +
+          `change: ${before.message}`,
+        { cause: before.cause, meta: { ...before.meta, preexisting: true } },
+      );
+    }
+    const written = await this.commitSpec(specPath, next.data, undefined);
+    return {
+      project: { ...project, spec: written },
+      override: targetOverrideOf(written, input.target),
+      notices: [],
+    };
+  }
+
+  public async removeTargetOverride(
+    project: Project,
+    input: RemoveTargetOverrideInput,
+  ): Promise<TargetOverrideResult> {
+    assertV1Project(project, "remove");
+    const specPath = this.getProjectSpecPath(project);
+    const spec = await this.json.read(specPath, ProjectSpecSchema);
+    const { target, runtime, field } = input;
+    const overrides = structuredClone(spec.targetOverrides ?? {});
+    const block = targetOverrideOf({ targetOverrides: overrides }, target);
+    if (block === undefined) {
+      throw new ResourceNotFoundError(`target '${target}' has no overrides in this project`);
+    }
+    if (runtime === undefined) {
+      if (field === undefined) {
+        delete overrides[target];
+      } else if (field !== "tags") {
+        throw new InputValidationError(
+          `--field ${field} is a runtime field; pass --runtime to name the runtime`,
+        );
+      } else if (block.tags === undefined) {
+        throw new ResourceNotFoundError(`target '${target}' has no override of tags`);
+      } else {
+        delete block.tags;
+      }
+    } else {
+      const runtimeOverride = ownValue(block.runtimes, runtime);
+      if (runtimeOverride === undefined) {
+        throw new ResourceNotFoundError(
+          `target '${target}' has no override for runtime '${runtime}'`,
+        );
+      }
+      if (field === undefined) {
+        delete block.runtimes![runtime];
+      } else if (runtimeOverride[field] === undefined) {
+        throw new ResourceNotFoundError(
+          `target '${target}' has no override of ${field} for runtime '${runtime}'`,
+        );
+      } else {
+        delete runtimeOverride[field];
+      }
+    }
+    const targetOverrides = dropRuntimeOverrides(overrides, () => false);
+    const written = await this.commitSpec(specPath, { ...spec, targetOverrides }, undefined);
+    // Removing part of an override can leave the rest invalid (networkMode VPC without its
+    // networkConfig). Written anyway, so a user can take an override apart in any order, but said.
+    const notices: string[] = [];
+    try {
+      applyTargetOverrides(written, target);
+    } catch (error) {
+      if (!(error instanceof AgentCoreCLIError)) throw error;
+      // The first line of a validation error names the target again; the issues follow it.
+      const [first = "", ...issues] = error.message.split("\n");
+      notices.push(
+        `target '${target}' no longer deploys:\n${issues.length > 0 ? issues.join("\n") : first}`,
+      );
+    }
+    return {
+      project: { ...project, spec: written },
+      override: targetOverrideOf(written, target),
       notices,
     };
   }
@@ -1573,6 +1712,9 @@ export class FsProjectManager implements ProjectManager {
       harnesses: [],
       toolRuntimes: undefined,
       payments: undefined,
+      // Project tags overrides survive with the project tags; runtime overrides go with the
+      // runtimes, or the teardown deploy would stop on an override of a runtime that is gone.
+      targetOverrides: dropRuntimeOverrides(existingProjectSpec.targetOverrides, () => true),
     };
 
     const newProjectSpec = await this.commitSpec(agentCoreSpecPath, newSpec, envFile, () =>
@@ -1586,6 +1728,10 @@ export class FsProjectManager implements ProjectManager {
     return {
       project: { ...project, spec: newProjectSpec },
       removedEnvKeys,
+      removedTargetOverrides: droppedRuntimeOverrides(
+        existingProjectSpec.targetOverrides,
+        () => true,
+      ),
     };
   }
 
@@ -2095,7 +2241,7 @@ export class FsProjectManager implements ProjectManager {
     if (!target && input.target === DEFAULT_TARGET_NAME) {
       // Box runs only on AgentCore Runtime V2, so stop before STS or aws-targets.json.
       assertRuntimeV2RegionSupported(
-        project.spec,
+        applyTargetOverrides(project.spec, DEFAULT_TARGET_NAME),
         { name: DEFAULT_TARGET_NAME, region: input.region },
         { provisioning: true, otherTargets: targets.length > 0 },
       );
@@ -2127,18 +2273,42 @@ export class FsProjectManager implements ProjectManager {
       );
     }
 
-    // Box runs only on AgentCore Runtime V2, so stop before the sync rewrites agentcore.json.
-    assertRuntimeV2RegionSupported(project.spec, target);
+    input.onTargetResolved?.(target, targets.length + (targets.includes(target) ? 0 : 1));
+    const targetName = target.name;
+    // Every check below reads the spec this target deploys (its overrides merged in), as synth
+    // builds it. Every write keeps to the base spec, so no target's values reach agentcore.json.
+    // Box runs only on AgentCore Runtime V2, and an invalid override stops the deploy too, both
+    // before the sync rewrites agentcore.json.
+    assertRuntimeV2RegionSupported(applyTargetOverrides(project.spec, targetName), target);
 
     // Synth reads agentcore.json, so it is brought up to date with the code
     // first; only once the target is known, so a bad --target rewrites nothing.
     const synced = await this.syncRuntimeBuilds(project, { purpose: "deploy" });
     for (const message of synced.messages) yield { type: "step", message };
     // Every runtime of a Box project runs in a box, so stop before anything is written.
-    validateBoxRuntimes(synced.project.spec);
+    validateBoxRuntimes(applyTargetOverrides(synced.project.spec, targetName));
     const boxed = await this.applyBoxNetwork(synced.project, "deploy", target.region);
     yield* boxed.events;
     project = boxed.project;
+    // Again after the sync, which may have changed a runtime's build: an override that suited a
+    // CodeZip build can be invalid for a Container one (vpcId, the CodeBuild security group cap).
+    const effective = applyTargetOverrides(project.spec, targetName);
+    const state = await readDeployedState(this.json, project.rootPath);
+    for (const message of targetOverrideWarnings({
+      spec: project.spec,
+      targetName,
+      targetNames: [...new Set([...targets.map(({ name }) => name), targetName])],
+      // Only a target with a recorded stack is deployed: deploy records credentials before synth,
+      // so a first deploy that failed leaves an entry with no stack.
+      deployed: new Map(
+        Object.entries(state.targets)
+          .filter(([, recorded]) => stackReferenceOf(recorded) !== undefined)
+          .map(([name, recorded]) => [name, recorded.targetOverrideRuntimes ?? []]),
+      ),
+      teardown: declaresNothingDeployable(project),
+    })) {
+      yield { type: "warning", message };
+    }
     // Resolved once, after auto-detection, so the caller (telemetry) and the
     // backend see the build modes this deploy actually uses.
     const { builds: workloadBuilds, local: localWorkloads } = resolveWorkloads(project);
@@ -2150,7 +2320,7 @@ export class FsProjectManager implements ProjectManager {
     // modelProvider (BYO, provider-free, hand-edited, or scaffolded by an
     // older CLI) cannot be classified and only get an informational note.
     if (isChinaRegion(target.region)) {
-      const publicByoMountRuntimes = project.spec.runtimes.filter(hasPublicByoAccessPointMount);
+      const publicByoMountRuntimes = effective.runtimes.filter(hasPublicByoAccessPointMount);
       if (publicByoMountRuntimes.length > 0) {
         throw new RegionUnsupportedFeatureError(
           `Cannot deploy to China region ${target.region}: ` +
@@ -2158,7 +2328,7 @@ export class FsProjectManager implements ProjectManager {
             `PUBLIC EFS or S3 Files access-point mounts. ${PUBLIC_BYO_ACCESS_POINT_MOUNTS_CN_MESSAGE}`,
         );
       }
-      const bmaRuntimes = project.spec.runtimes.filter(
+      const bmaRuntimes = effective.runtimes.filter(
         (runtime) => runtime.bedrockManagedAgents === true,
       );
       if (bmaRuntimes.length > 0) {
@@ -2168,7 +2338,7 @@ export class FsProjectManager implements ProjectManager {
             `Bedrock Managed Agents. ${BMA_CN_MESSAGE}`,
         );
       }
-      const blocked = project.spec.runtimes.filter((runtime) => {
+      const blocked = effective.runtimes.filter((runtime) => {
         if (runtime.modelProvider === undefined) return false;
         // LiteLLM's 'bedrock/' model id prefix routes to Amazon Bedrock —
         // the default when a runtime was scaffolded without --model-id.
@@ -2196,14 +2366,14 @@ export class FsProjectManager implements ProjectManager {
             `model wiring in code, delete its 'modelProvider' field from agentcore.json.`,
         );
       }
-      if (project.spec.harnesses.length > 0) {
+      if (effective.harnesses.length > 0) {
         throw new RegionUnsupportedFeatureError(HARNESS_CN_MESSAGE);
       }
       // Any non-empty spec collection outside the China allowlist fails here
       // with a clear message instead of CloudFormation's opaque "Unrecognized
       // resource types" — including collections added to the spec in the
       // future, which default to blocked until confirmed available there.
-      const present = Object.entries(project.spec).filter(
+      const present = Object.entries(effective).filter(
         ([key, value]) =>
           Array.isArray(value) && value.length > 0 && !CN_SUPPORTED_SPEC_COLLECTIONS.has(key),
       );
@@ -2220,7 +2390,7 @@ export class FsProjectManager implements ProjectManager {
       // The collection check lets Gateways through as a whole; connector-backed
       // Targets inside them (hand-edited, or added before the China target) are
       // refused here with the same message the add gate gives.
-      for (const gateway of project.spec.agentCoreGateways) {
+      for (const gateway of effective.agentCoreGateways) {
         const connector = gateway.targets.find((candidate) => candidate.targetType === "connector");
         if (connector !== undefined) {
           throw new RegionUnsupportedFeatureError(
@@ -2229,7 +2399,7 @@ export class FsProjectManager implements ProjectManager {
           );
         }
       }
-      const unclassified = project.spec.runtimes.filter(
+      const unclassified = effective.runtimes.filter(
         (runtime) =>
           runtime.modelProvider === undefined ||
           // A LiteLLM runtime without a persisted model id (older CLI or
@@ -2892,4 +3062,17 @@ function hasBoxedRuntime(spec: z.infer<typeof ProjectSpecSchema>): boolean {
   return spec.runtimes.some(
     (runtime) => runtimeRunsInBox(spec, runtime) && runtime.containment !== "PRIVATE_VPC",
   );
+}
+
+/** The validation error the spec gives `target` as it is, before any change; none when it is valid. */
+function preexistingProblem(
+  spec: z.infer<typeof ProjectSpecSchema>,
+  target: string,
+): TargetOverrideValidationError | undefined {
+  try {
+    applyTargetOverrides(spec, target);
+    return undefined;
+  } catch (error) {
+    return error instanceof TargetOverrideValidationError ? error : undefined;
+  }
 }

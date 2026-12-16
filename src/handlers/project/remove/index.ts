@@ -1,14 +1,35 @@
 import { createInterface } from "node:readline/promises";
-import { argument, createHandler, flag, ProjectKey, type Middleware } from "../../../router";
+import {
+  argument,
+  createHandler,
+  flag,
+  ProjectKey,
+  type Context,
+  type Middleware,
+} from "../../../router";
 import { InputValidationError, UserCancellationError } from "../../../errors";
 import z from "zod";
 import type { AppIO } from "../../../io";
 import { ENV_LOCAL_RELATIVE_PATH } from "../../../core/project/envLocal";
 import { JsonKey } from "../../keys";
 import { renderResult } from "../../utils";
-import type { ProjectManager, RemoveResourceInput } from "../types";
-import { projectMutationResource, projectReference, type ProjectMutationResult } from "../output";
-import { APP_CODE_RETAINED_NOTICE, boundGatewayLines, shouldShowAppCodeNotice } from "./notice";
+import type { Project, ProjectManager, RemoveResourceInput } from "../types";
+import {
+  OVERRIDABLE_RUNTIME_FIELDS,
+  type OverridableRuntimeField,
+} from "../../../projectSchemas/target-overrides";
+import {
+  projectMutationResource,
+  projectReference,
+  type ProjectMutationResult,
+  type TargetOverrideMutationResult,
+} from "../output";
+import {
+  APP_CODE_RETAINED_NOTICE,
+  boundGatewayLines,
+  removedTargetOverrideLines,
+  shouldShowAppCodeNotice,
+} from "./notice";
 
 type RemoveProjectResourceConfig = {
   projectManager: ProjectManager;
@@ -32,8 +53,15 @@ export const createRemoveProjectHandler = (config: RemoveProjectResourceConfig) 
       ),
       flag(
         "runtime",
-        "name of the parent runtime for a runtime-endpoint",
+        "name of the parent runtime for a runtime-endpoint, or the runtime of a target-override",
         z.string().min(1).optional(),
+      ),
+      flag("target", "the deployment target of a target-override", z.string().min(1).optional()),
+      flag(
+        "field",
+        "remove only this field of a target-override: tags, or with --runtime, any of " +
+          OVERRIDABLE_RUNTIME_FIELDS.join(", "),
+        z.enum(OVERRIDABLE_RUNTIME_FIELDS).optional(),
       ),
       flag(
         "yes",
@@ -62,6 +90,7 @@ export const createRemoveProjectHandler = (config: RemoveProjectResourceConfig) 
             "payment-manager",
             "payment-connector",
             "runtime-endpoint",
+            "target-override",
             "all",
           ])
           .optional(),
@@ -82,11 +111,23 @@ export const createRemoveProjectHandler = (config: RemoveProjectResourceConfig) 
       if (flags.manager && resource !== "payment-connector") {
         throw new InputValidationError(`--manager is valid only when removing a payment-connector`);
       }
-      if (flags.runtime && resource !== "runtime-endpoint") {
-        throw new InputValidationError(`--runtime is valid only when removing a runtime-endpoint`);
+      if (flags.runtime && resource !== "runtime-endpoint" && resource !== "target-override") {
+        throw new InputValidationError(
+          `--runtime is valid only when removing a runtime-endpoint or target-override`,
+        );
+      }
+      for (const name of ["target", "field"] as const) {
+        if (flags[name] && resource !== "target-override") {
+          throw new InputValidationError(`--${name} is valid only when removing a target-override`);
+        }
       }
 
       const project = ctx.require(ProjectKey);
+
+      if (resource === "target-override") {
+        await removeTargetOverride(ctx, config, project, flags);
+        return;
+      }
 
       if (resource === "all") {
         if (flags.name) {
@@ -102,9 +143,13 @@ export const createRemoveProjectHandler = (config: RemoveProjectResourceConfig) 
             project: projectReference(result.project),
             resource: { type: "all" },
             removedEnvironmentKeys: result.removedEnvKeys,
+            removedTargetOverrides: result.removedTargetOverrides,
           },
           () => {
             config.io.stderr.write("removed all resources from project\n");
+            for (const line of removedTargetOverrideLines(result.removedTargetOverrides)) {
+              config.io.stderr.write(`${line}\n`);
+            }
             config.io.stderr.write(`${APP_CODE_RETAINED_NOTICE}\n`);
           },
         );
@@ -165,11 +210,17 @@ export const createRemoveProjectHandler = (config: RemoveProjectResourceConfig) 
           project: projectReference(result.project),
           resource: projectMutationResource(resource, name, result.removedResource),
           removedEnvironmentKeys: result.removedEnvKeys,
-          ...(resource === "runtime" && { removedGateways: result.removedGateways }),
+          ...(resource === "runtime" && {
+            removedGateways: result.removedGateways,
+            removedTargetOverrides: result.removedTargetOverrides,
+          }),
         },
         () => {
           config.io.stderr.write(`removed ${resource} with name '${name}' from project\n`);
           for (const line of boundGatewayLines(name, result.removedGateways)) {
+            config.io.stderr.write(`${line}\n`);
+          }
+          for (const line of removedTargetOverrideLines(result.removedTargetOverrides)) {
             config.io.stderr.write(`${line}\n`);
           }
           if (showAppCodeNotice) {
@@ -182,6 +233,52 @@ export const createRemoveProjectHandler = (config: RemoveProjectResourceConfig) 
       );
     },
   });
+
+async function removeTargetOverride(
+  ctx: Context,
+  config: RemoveProjectResourceConfig,
+  project: Project,
+  flags: { name?: string; target?: string; runtime?: string; field?: OverridableRuntimeField },
+): Promise<void> {
+  if (flags.name) {
+    throw new InputValidationError(
+      `--name is not valid when removing a target-override; use --target and --runtime`,
+    );
+  }
+  if (!flags.target) throw new InputValidationError(`required option '--target' not specified`);
+  const result = await config.projectManager.removeTargetOverride(project, {
+    target: flags.target,
+    runtime: flags.runtime,
+    field: flags.field,
+  });
+  const notes = result.notices.map((notice) => `Warning: ${notice}`);
+  renderResult<TargetOverrideMutationResult>(
+    ctx,
+    {
+      operation: "remove",
+      project: projectReference(result.project),
+      targetOverride: {
+        target: flags.target,
+        ...(flags.runtime !== undefined && { runtime: flags.runtime }),
+        ...(flags.field !== undefined && { field: flags.field }),
+      },
+      ...(result.override !== undefined && { override: result.override }),
+      ...(notes.length > 0 && { notes }),
+    },
+    () => {
+      const what =
+        flags.runtime !== undefined
+          ? `${flags.field ?? "the override"} of runtime '${flags.runtime}'`
+          : flags.field !== undefined
+            ? "project tags"
+            : "every override";
+      config.io.stderr.write(
+        `removed ${what} for target '${flags.target}' in project '${project.name}'\n`,
+      );
+      for (const note of notes) config.io.stderr.write(`${note}\n`);
+    },
+  );
+}
 
 function reportEnvCleanup(io: AppIO, removedEnvKeys: string[]): void {
   for (const key of removedEnvKeys) {

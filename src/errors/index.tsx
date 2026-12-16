@@ -21,6 +21,8 @@ export {
   RuntimeInvokeResponseError,
   SilentCLIError,
   SourceResolutionError,
+  TargetOverrideUnknownResourceError,
+  TargetOverrideValidationError,
   TransactionSearchNotEnabledError,
   TransactionSearchSetupError,
   UserCancellationError,

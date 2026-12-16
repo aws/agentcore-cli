@@ -91,4 +91,10 @@ export const commandRunSchema = safeSchema({
   project_payment_connector_count: z.number().int().nonnegative().optional(),
   project_memory_strategy_count: z.number().int().nonnegative().optional(),
   project_knowledge_base_data_source_count: z.number().int().nonnegative().optional(),
+  deploy_target_count: z.number().int().nonnegative().optional(),
+  target_overrides_used: z.boolean().optional(),
+  target_override_runtime_count: z.number().int().nonnegative().optional(),
+  target_override_network: z.boolean().optional(),
+  target_override_env_vars: z.boolean().optional(),
+  target_override_tags: z.boolean().optional(),
 });

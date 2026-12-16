@@ -23,10 +23,16 @@ afterEach(cleanupScreens);
 // addSubcommands reads the resources off the compiled Commander tree, so a
 // An `add` resource added later is covered without editing this file.
 // `help` is Commander's own, not one of ours.
+// `target-override` is not a resource: it sets values of the resources for one deployment target,
+// has no wizard, and is refused nowhere in China, so the menu and the China note leave it out.
+const CLI_ONLY_ADD_COMMANDS = new Set(["target-override"]);
+
 function addSubcommands(): string[] {
   const root = compiledRootCommand();
   const add = root.commands.find((command) => command.name() === "add")!;
-  return add.commands.map((command) => command.name()).filter((name) => name !== "help");
+  return add.commands
+    .map((command) => command.name())
+    .filter((name) => name !== "help" && !CLI_ONLY_ADD_COMMANDS.has(name));
 }
 
 // The China kind each `add` menu command adds — the same kind its handler
@@ -87,6 +93,7 @@ describe("project add menu", () => {
     expect(screens.toSorted()).toEqual(addSubcommands().toSorted());
     expect(cliOnly).toEqual([]);
     expect(hasCliDivider(r.lastFrame()!)).toBe(false);
+    for (const command of CLI_ONLY_ADD_COMMANDS) expect(r.lastFrame()).not.toContain(command);
     r.unmount();
   });
 
@@ -107,6 +114,10 @@ describe("project add menu", () => {
     const add = root.commands.find((command) => command.name() === "add")!;
     for (const command of add.commands) {
       if (command.name() === "help") continue;
+      if (CLI_ONLY_ADD_COMMANDS.has(command.name())) {
+        expect(command.description()).not.toContain(CN_UNAVAILABLE_NOTE);
+        continue;
+      }
       const kind = ADD_COMMAND_KINDS[command.name()];
       expect(kind, `add ${command.name()} has no China kind in ADD_COMMAND_KINDS`).toBeDefined();
       const says = command.description().endsWith(`(${CN_UNAVAILABLE_NOTE})`);

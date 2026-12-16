@@ -1,0 +1,46 @@
+{
+  "description": "A target named like an Object.prototype member gets its own block.",
+  "target": "toString",
+  "input": {
+    "name": "MyProject",
+    "version": 2,
+    "managedBy": "CDK",
+    "tags": {
+      "team": "a"
+    },
+    "targetOverrides": {
+      "toString": {
+        "tags": {
+          "env": "toString"
+        }
+      }
+    },
+    "runtimes": [
+      {
+        "name": "agent",
+        "build": "CodeZip",
+        "entrypoint": "main.py",
+        "codeLocation": "app/agent",
+        "runtimeVersion": "PYTHON_3_12"
+      }
+    ]
+  },
+  "expected": {
+    "name": "MyProject",
+    "version": 2,
+    "managedBy": "CDK",
+    "tags": {
+      "team": "a",
+      "env": "toString"
+    },
+    "runtimes": [
+      {
+        "name": "agent",
+        "build": "CodeZip",
+        "entrypoint": "main.py",
+        "codeLocation": "app/agent",
+        "runtimeVersion": "PYTHON_3_12"
+      }
+    ]
+  }
+}

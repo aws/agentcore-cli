@@ -18,6 +18,7 @@ import type { AddProjectResourceConfig } from "./types";
 import { createAddPaymentConnectorHandler } from "./payment-connector";
 import { createAddPaymentManagerHandler } from "./payment-manager";
 import { createAddRuntimeEndpointHandler } from "./runtime-endpoint";
+import { createAddTargetOverrideHandler } from "./target-override";
 
 export function createAddProjectResourceHandler(
   config: AddProjectResourceConfig,
@@ -70,5 +71,7 @@ export function createAddProjectResourceHandler(
   projectAdd.handler(createAddConfigBundleHandler(config));
   projectAdd.handler(createAddPaymentManagerHandler(config));
   projectAdd.handler(createAddPaymentConnectorHandler(config));
+  // Not a resource: values of resources above that one deployment target replaces.
+  projectAdd.handler(createAddTargetOverrideHandler(config));
   return projectAdd;
 }

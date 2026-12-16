@@ -16,6 +16,7 @@ import {
   deployedMessage,
   recordBuildTypeCounts,
   recordProjectResourceCounts,
+  recordTargetOverrideUsage,
   teardownQuestion,
 } from "./index";
 
@@ -119,6 +120,8 @@ function DeployConfirm({
           confirmTeardown: async () => teardown,
           transactionSearch: globalConfig?.transactionSearch,
           onWorkloadBuilds: (builds) => recordBuildTypeCounts(ctx, builds),
+          onTargetResolved: (resolved, targetCount) =>
+            recordTargetOverrideUsage(ctx, project, resolved.name, targetCount),
           disableDependencyManagement: globalConfig?.disableDependencyManagement,
         });
         // The title follows the result, not the preflight heuristic, which

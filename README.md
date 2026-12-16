@@ -124,6 +124,12 @@ needs `iam:PassWorkloadIdentityTemplate` on it. The service accepts a template o
 supports one, and only at creation: after deploy you can replace it with another template but not
 remove it, and adding one to an already-deployed runtime is rejected.
 
+A target can deploy different values than `agentcore.json` for a few settings that differ per
+account: a runtime's `networkMode`, `networkConfig`, `envVars` and `tags`, and the project tags. Set
+them under `targetOverrides` in `agentcore.json`, or with `agentcore add target-override` and
+`agentcore remove target-override`. Deploy merges a target's overrides in for that target only and
+checks the result. See [per-target configuration overrides](docs/target-overrides.md).
+
 See [payment checkout configuration](docs/payments.md) for merchant providers, billing connectors, and intent inspection.
 
 New payment credentials receive provider names that payment connectors can reference.
@@ -325,6 +331,7 @@ private VPC with no internet path. It writes `"containment": "PRIVATE_VPC"` on t
 - [Command reference](command.md): every command and flag.
 - [Harness project configuration](docs/harness-project-configuration.md): Harness YAML, prompts, tools, skills, and environment settings.
 - [China regions](docs/china-regions.md): what is available there and how the restrictions are enforced.
+- [Per-target configuration overrides](docs/target-overrides.md): values one deployment target uses in place of `agentcore.json`'s.
 - [Amazon Bedrock AgentCore documentation](https://docs.aws.amazon.com/bedrock-agentcore/): service guides and API references.
 - [Contributing](CONTRIBUTING.md): development, builds, architecture, and testing.
 - [Security](SECURITY.md) · [License](LICENSE): Apache-2.0.

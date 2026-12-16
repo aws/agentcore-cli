@@ -22,12 +22,16 @@ async function workspace(): Promise<string> {
 function recordingRunner(): {
   runner: ProcessRunner;
   commands: { command: string[]; cwd: string }[];
+  envs: (NodeJS.ProcessEnv | undefined)[];
 } {
   const commands: { command: string[]; cwd: string }[] = [];
+  const envs: (NodeJS.ProcessEnv | undefined)[] = [];
   return {
     commands,
-    runner: async (command, { cwd }) => {
+    envs,
+    runner: async (command, { cwd, env }) => {
       commands.push({ command, cwd });
+      envs.push(env);
     },
   };
 }
@@ -58,6 +62,23 @@ describe("createWorkspaceSynthesizer", () => {
     ]);
     expect(steps).toHaveLength(2);
     expect((await manifest(root)).dependencies["@aws/agentcore-cdk"]).toBe("1.0.0-rc.3");
+  });
+
+  test("synthesizes every target even when the shell sets AGENTCORE_SYNTH_TARGET", async () => {
+    const root = await workspace();
+    const { runner, commands, envs } = recordingRunner();
+    const previous = process.env.AGENTCORE_SYNTH_TARGET;
+    process.env.AGENTCORE_SYNTH_TARGET = "leftover";
+    try {
+      await createWorkspaceSynthesizer({ runner, env: {} })(root);
+    } finally {
+      if (previous === undefined) delete process.env.AGENTCORE_SYNTH_TARGET;
+      else process.env.AGENTCORE_SYNTH_TARGET = previous;
+    }
+
+    const synth = commands.findIndex(({ command }) => command.includes("synth"));
+    expect(envs[synth]).toBeDefined();
+    expect(envs[synth]).not.toHaveProperty("AGENTCORE_SYNTH_TARGET");
   });
 
   test(`${CDK_LIBRARY_OVERRIDE_ENV} replaces the library dependency before installing`, async () => {

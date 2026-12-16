@@ -54,6 +54,22 @@ const StackTemplateSchema = z
   .passthrough();
 
 /**
+ * The variable the vended CDK app's `resolveTargetStacks` reads: when set, synth builds only the
+ * stack of the target it names. Deploy sets it; build and migrate leave it unset, so they still
+ * synthesize every target.
+ */
+export const SYNTH_TARGET_ENV = "AGENTCORE_SYNTH_TARGET";
+
+/**
+ * The environment of a synth: `base` with {@link SYNTH_TARGET_ENV} set to `target`, or without it.
+ * A value left over in the user's shell must not narrow a build or a migration to one target.
+ */
+export function synthEnvironment(base: NodeJS.ProcessEnv, target?: string): NodeJS.ProcessEnv {
+  const { [SYNTH_TARGET_ENV]: _inherited, ...env } = base;
+  return target === undefined ? env : { ...env, [SYNTH_TARGET_ENV]: target };
+}
+
+/**
  * The command that synthesizes a project's vended CDK app (run in its
  * `agentcore/cdk` directory) into a cloud assembly at `outputDirectory`. Builds
  * the app first, through its `cdk` npm script.

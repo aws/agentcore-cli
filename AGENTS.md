@@ -111,6 +111,13 @@ Before finishing a change run `bun test`, `bun run typecheck`, `bun run lint:che
   a released `@aws/agentcore-cdk`, then the pin in
   `src/assets/cdk/package.json` bumped. Check `src/core/project/backends/cdk.ts` for whether the
   resource is mapped at all.
+- **Deploy checks the effective spec and writes the base spec.** `targetOverrides` in
+  `agentcore.json` holds per-target values; `applyTargetOverrides` (`src/core/project/targetOverrides.ts`)
+  merges one target's into the spec. A read-only check in `ProjectManager.deploy` (region, China,
+  box) reads its result; anything that writes `agentcore.json` (`syncRuntimeBuilds`,
+  `applyBoxNetwork`) keeps to `project.spec`, so no target's values are persisted. The merge rules
+  and their fixtures (`src/core/project/__fixtures__/target-overrides/`) are shared with
+  `@aws/agentcore-cdk`; change both together. See `docs/target-overrides.md`.
 - **Check emptiness, not presence, on optional collections.** `spec.efsAccessPoints` existing as
   `[]` is not the same as the feature being configured; test `(spec.efsAccessPoints?.length ?? 0) > 0`,
   as `src/core/project/templates/export.ts` does.

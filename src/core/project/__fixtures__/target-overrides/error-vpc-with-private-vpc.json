@@ -1,0 +1,54 @@
+{
+  "description": "VPC networking is exclusive with containment PRIVATE_VPC per target.",
+  "target": "prod",
+  "input": {
+    "name": "MyProject",
+    "version": 2,
+    "managedBy": "CDK",
+    "projectType": "box",
+    "agentCoreGateways": [
+      {
+        "name": "agent-box",
+        "boundRuntime": "agent",
+        "discoveryPrefix": "AGENTCORE_GATEWAY_BOX",
+        "authorizerType": "AWS_IAM",
+        "targets": []
+      }
+    ],
+    "targetOverrides": {
+      "prod": {
+        "runtimes": {
+          "agent": {
+            "networkMode": "VPC",
+            "networkConfig": {
+              "subnets": [
+                "subnet-0a0a0a0a"
+              ],
+              "securityGroups": [
+                "sg-0d0d0d0d"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "runtimes": [
+      {
+        "name": "agent",
+        "build": "CodeZip",
+        "entrypoint": "main.py",
+        "codeLocation": "app/agent",
+        "runtimeVersion": "PYTHON_3_12",
+        "containment": "PRIVATE_VPC",
+        "platformVersion": "V2"
+      }
+    ]
+  },
+  "error": {
+    "kind": "validation",
+    "messageIncludes": [
+      "Target \"prod\"",
+      "\"containment\": \"PRIVATE_VPC\" puts the runtime in its own private VPC"
+    ]
+  }
+}

@@ -1,0 +1,41 @@
+{
+  "description": "networkConfig on a PUBLIC runtime fails for the target.",
+  "target": "prod",
+  "input": {
+    "name": "MyProject",
+    "version": 2,
+    "managedBy": "CDK",
+    "targetOverrides": {
+      "prod": {
+        "runtimes": {
+          "agent": {
+            "networkConfig": {
+              "subnets": [
+                "subnet-0a0a0a0a"
+              ],
+              "securityGroups": [
+                "sg-0d0d0d0d"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "runtimes": [
+      {
+        "name": "agent",
+        "build": "CodeZip",
+        "entrypoint": "main.py",
+        "codeLocation": "app/agent",
+        "runtimeVersion": "PYTHON_3_12"
+      }
+    ]
+  },
+  "error": {
+    "kind": "validation",
+    "messageIncludes": [
+      "Target \"prod\"",
+      "networkConfig is only allowed when networkMode is VPC"
+    ]
+  }
+}

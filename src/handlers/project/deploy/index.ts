@@ -4,6 +4,7 @@ import { enclosingProjectRoot, isV0Project } from "../../../core/project/fsUtils
 import { declaresNothingDeployable } from "../../../core/project/spec";
 import { runV0Deploy, type V0DeployRunner } from "../../../core/project/legacy/deploy";
 import { assertNoPendingMigration } from "../../../core/project/migrate/journal";
+import { overridesSomething, targetOverrideOf } from "../../../core/project/targetOverrides";
 import {
   LegacyDeployError,
   LegacyDeployWarningExit,
@@ -140,6 +141,8 @@ export const createDeployProjectHandler = (config: DeployProjectHandlerConfig) =
         disableDependencyManagement: globalConfig.disableDependencyManagement,
         skipBootstrap: flags["skip-bootstrap"],
         onWorkloadBuilds: (builds) => recordBuildTypeCounts(ctx, builds),
+        onTargetResolved: (target, targetCount) =>
+          recordTargetOverrideUsage(ctx, project, target.name, targetCount),
       });
       // Progress goes to stderr, keeping stdout for machine output. --json
       // forces the plain path so no ANSI reaches a scripted caller's stderr.
@@ -180,6 +183,34 @@ export function recordBuildTypeCounts(ctx: Context, builds: WorkloadBuilds): voi
     project_runtime_container_uri_count: count("runtime", "ContainerUri"),
     project_harness_container_count: count("harness", "Container"),
     project_harness_container_local_count: count("harness", "ContainerLocal"),
+  });
+}
+
+/**
+ * Records which kinds of field the deployed target overrides, and how many targets the project
+ * has. Flags and counts only: an override's values can be account details. Deploy reports the
+ * target once it resolves through DeployProjectInput.onTargetResolved; pass this as that callback.
+ */
+export function recordTargetOverrideUsage(
+  ctx: Context,
+  project: Project,
+  targetName: string,
+  targetCount: number,
+): void {
+  const override = targetOverrideOf(project.spec, targetName);
+  const runtimes = Object.values(override?.runtimes ?? {}).filter(overridesSomething);
+  const projectTags = Object.keys(override?.tags ?? {}).length > 0;
+  ctx.value(CommandRunMetricEventKey)?.setAttributes({
+    deploy_target_count: targetCount,
+    target_overrides_used: projectTags || runtimes.length > 0,
+    target_override_runtime_count: runtimes.length,
+    target_override_network: runtimes.some(
+      (runtime) =>
+        runtime.networkMode !== undefined || Object.keys(runtime.networkConfig ?? {}).length > 0,
+    ),
+    target_override_env_vars: runtimes.some((runtime) => (runtime.envVars?.length ?? 0) > 0),
+    target_override_tags:
+      projectTags || runtimes.some((runtime) => Object.keys(runtime.tags ?? {}).length > 0),
   });
 }
 

@@ -3,7 +3,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import type { ProcessRunner } from "../../../io";
 import { CDK_LIBRARY_OVERRIDE_ENV } from "../../../handlers/project/migrate/types";
-import { synthCommand } from "../backends/cdk/assembly";
+import { synthCommand, synthEnvironment } from "../backends/cdk/assembly";
 
 /**
  * Development and test override for the `@aws/agentcore-cdk` dependency of the
@@ -52,7 +52,10 @@ export function createWorkspaceSynthesizer(
 
     options.onStep?.("Synthesizing the v1 CloudFormation templates");
     const assemblyDirectory = join(cdkDirectory, "cdk.out");
-    await config.runner(synthCommand(assemblyDirectory), { cwd: cdkDirectory });
+    await config.runner(synthCommand(assemblyDirectory), {
+      cwd: cdkDirectory,
+      env: synthEnvironment(process.env),
+    });
     return assemblyDirectory;
   };
 }

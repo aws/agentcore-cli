@@ -496,6 +496,68 @@ describe("project deploy handler", () => {
     });
   });
 
+  test("records which kinds of field the deployed target overrides, and the target count", async () => {
+    const subject = await testDeployCommand({ outputs: {} });
+    await inProjectWithTargets();
+    const add = createRootHandler(new TestCoreClient(), {
+      io: testIO().io,
+      globalConfigAccessor: new TestGlobalConfigAccessor(),
+      logger: createSilentLogger(),
+    });
+    await add.route([
+      "node",
+      "agentcore",
+      "add",
+      "target-override",
+      "--target",
+      "default",
+      "--runtime",
+      "agent",
+      "--environment-variables",
+      '{"STAGE":"default"}',
+    ]);
+    await add.route([
+      "node",
+      "agentcore",
+      "add",
+      "target-override",
+      "--target",
+      "staging",
+      "--tags",
+      "env=staging",
+    ]);
+
+    await subject.run();
+
+    await assertMetricEmitted(subject.telemetryFilePath, "cli.command_run", {
+      command_path: "/agentcore/deploy",
+      deploy_target_count: 2,
+      target_overrides_used: true,
+      target_override_runtime_count: 1,
+      target_override_network: false,
+      target_override_env_vars: true,
+      // The staging target's tags are not this deploy's.
+      target_override_tags: false,
+    });
+  });
+
+  test("records no target overrides for a project without any", async () => {
+    const subject = await testDeployCommand({ outputs: {} });
+    await inProjectWithTargets();
+
+    await subject.run();
+
+    await assertMetricEmitted(subject.telemetryFilePath, "cli.command_run", {
+      command_path: "/agentcore/deploy",
+      deploy_target_count: 2,
+      target_overrides_used: false,
+      target_override_runtime_count: 0,
+      target_override_network: false,
+      target_override_env_vars: false,
+      target_override_tags: false,
+    });
+  });
+
   test("counts the build type a runtime deploys with after Dockerfile auto-detection", async () => {
     const subject = await testDeployCommand({ outputs: {} });
     const projectRoot = await inProjectWithTargets();

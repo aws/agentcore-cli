@@ -1,0 +1,39 @@
+{
+  "description": "A merged networkConfig without securityGroups fails for the target.",
+  "target": "prod",
+  "input": {
+    "name": "MyProject",
+    "version": 2,
+    "managedBy": "CDK",
+    "targetOverrides": {
+      "prod": {
+        "runtimes": {
+          "agent": {
+            "networkMode": "VPC",
+            "networkConfig": {
+              "subnets": [
+                "subnet-0a0a0a0a"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "runtimes": [
+      {
+        "name": "agent",
+        "build": "CodeZip",
+        "entrypoint": "main.py",
+        "codeLocation": "app/agent",
+        "runtimeVersion": "PYTHON_3_12"
+      }
+    ]
+  },
+  "error": {
+    "kind": "validation",
+    "messageIncludes": [
+      "Target \"prod\"",
+      "securityGroups"
+    ]
+  }
+}

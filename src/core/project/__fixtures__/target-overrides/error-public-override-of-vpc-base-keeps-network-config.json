@@ -1,0 +1,43 @@
+{
+  "description": "An override cannot remove the base networkConfig, so PUBLIC on a VPC base fails for the target.",
+  "target": "dev",
+  "input": {
+    "name": "MyProject",
+    "version": 2,
+    "managedBy": "CDK",
+    "targetOverrides": {
+      "dev": {
+        "runtimes": {
+          "agent": {
+            "networkMode": "PUBLIC"
+          }
+        }
+      }
+    },
+    "runtimes": [
+      {
+        "name": "agent",
+        "build": "CodeZip",
+        "entrypoint": "main.py",
+        "codeLocation": "app/agent",
+        "runtimeVersion": "PYTHON_3_12",
+        "networkMode": "VPC",
+        "networkConfig": {
+          "subnets": [
+            "subnet-0a0a0a0a"
+          ],
+          "securityGroups": [
+            "sg-0d0d0d0d"
+          ]
+        }
+      }
+    ]
+  },
+  "error": {
+    "kind": "validation",
+    "messageIncludes": [
+      "Target \"dev\"",
+      "networkConfig is only allowed when networkMode is VPC"
+    ]
+  }
+}

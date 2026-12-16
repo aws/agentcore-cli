@@ -175,6 +175,20 @@ export class ProjectStateError extends AgentCoreCLIError {
   }
 }
 
+/** A deployment target's effective spec, agentcore.json with its overrides merged in, is invalid. */
+export class TargetOverrideValidationError extends AgentCoreCLIError {
+  constructor(message: string, options?: Omit<AgentCoreCLIErrorOptions, "source">) {
+    super(message, { ...options, source: ERROR_SOURCE.USER });
+  }
+}
+
+/** A target override names a resource, such as a runtime, that agentcore.json does not declare. */
+export class TargetOverrideUnknownResourceError extends AgentCoreCLIError {
+  constructor(message: string, options?: Omit<AgentCoreCLIErrorOptions, "source">) {
+    super(message, { ...options, source: ERROR_SOURCE.USER });
+  }
+}
+
 /** Thrown when scaffolding would overwrite a file that already exists. */
 export class ProjectFileExistsError extends AgentCoreCLIError {
   constructor(public readonly path: string) {

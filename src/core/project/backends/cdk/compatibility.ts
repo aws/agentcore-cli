@@ -7,6 +7,7 @@ import { ProjectStateError } from "../../../../errors";
 import { ProcessFailedError, runProcess, type ProcessRunner } from "../../../../io";
 import type { WorkloadBuilds } from "../../../../handlers/project/types";
 import type { ProjectSpec } from "../../../../projectSchemas/project";
+import { hasTargetOverrides } from "../../targetOverrides";
 
 export const MINIMUM_COMPATIBLE_CDK_VERSION = "1.0.0";
 
@@ -16,7 +17,8 @@ export type CdkFeature =
   | "Runtime containerUri"
   | "Runtime cpuConfigurations"
   | "merchant payment credentials (Stripe, PayPal, Amazon Pay)"
-  | "AwsBilling payment connectors";
+  | "AwsBilling payment connectors"
+  | "target overrides";
 
 /** The first @aws/agentcore-cdk release with each feature. */
 export const CDK_FEATURE_RELEASES: Record<CdkFeature, string> = {
@@ -25,6 +27,7 @@ export const CDK_FEATURE_RELEASES: Record<CdkFeature, string> = {
   "Runtime cpuConfigurations": "1.7.0",
   "merchant payment credentials (Stripe, PayPal, Amazon Pay)": "1.4.0",
   "AwsBilling payment connectors": "1.4.0",
+  "target overrides": "1.8.0",
 };
 
 // Runs in Node, like the CDK app: a standalone CLI binary cannot reliably resolve
@@ -93,6 +96,8 @@ function probe() {
       Boolean(
         cdk.PaymentConnectorSchema?.safeParse({ name: "probe", provider: "AwsBilling" }).success,
       ),
+    // An older library's strict project schema refuses targetOverrides outright.
+    "target overrides": () => typeof cdk.applyTargetOverrides === "function",
   };
   return {
     missing: wanted.filter((feature) => {
@@ -110,7 +115,7 @@ process.stdout.write("\\n${PROBE_RESULT_PREFIX}" + JSON.stringify(probe()) + "\\
 /** The CDK features a project uses. A Harness containerUri predates all of them. */
 export function cdkFeaturesFor(
   builds: WorkloadBuilds,
-  spec?: Pick<ProjectSpec, "credentials" | "payments" | "runtimes">,
+  spec?: Pick<ProjectSpec, "credentials" | "payments" | "runtimes" | "targetOverrides">,
 ): CdkFeature[] {
   const entries = Object.entries(builds);
   const merchantProviders = new Set(["Stripe", "PayPal", "AmazonPay"]);
@@ -136,6 +141,7 @@ export function cdkFeaturesFor(
     )
       ? (["AwsBilling payment connectors"] as const)
       : []),
+    ...(spec && hasTargetOverrides(spec) ? (["target overrides"] as const) : []),
   ];
 }
 
