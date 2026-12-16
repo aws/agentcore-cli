@@ -1046,7 +1046,7 @@ describe("project remove target-override", () => {
   test.each<
     [label: string, args: string[], message: string, errorType: Parameters<typeof expectError>[2]]
   >([
-    ["a missing --target", [], "--target is required option", InputValidationError],
+    ["a missing --target", [], "required option '--target' not specified", InputValidationError],
     ["--name", ["--target", "prod", "--name", "x"], "--name is not valid", InputValidationError],
     [
       "a runtime field without --runtime",

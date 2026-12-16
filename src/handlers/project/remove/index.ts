@@ -245,7 +245,7 @@ async function removeTargetOverride(
       `--name is not valid when removing a target-override; use --target and --runtime`,
     );
   }
-  if (!flags.target) throw new InputValidationError(`--target is required option`);
+  if (!flags.target) throw new InputValidationError(`required option '--target' not specified`);
   const result = await config.projectManager.removeTargetOverride(project, {
     target: flags.target,
     runtime: flags.runtime,
