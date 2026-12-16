@@ -994,9 +994,8 @@ describe("project remove target-override", () => {
     const result = JSON.parse(io.stdout());
     expect(result.override.runtimes.agent).toEqual({ networkMode: "VPC", tags: { env: "prod" } });
     expect(result.notes).toEqual([
-      expect.stringContaining(
-        "Warning: deploying target 'prod' fails until this is fixed: Target \"prod\"",
-      ),
+      "Warning: target 'prod' no longer deploys:\n" +
+        '  - runtime "agent".networkConfig: networkConfig is required when networkMode is VPC',
     ]);
     expect((await projectSpec(projectRoot)).targetOverrides.prod.runtimes.agent).toEqual({
       networkMode: "VPC",

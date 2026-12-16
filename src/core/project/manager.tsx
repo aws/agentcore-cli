@@ -1649,7 +1649,11 @@ export class FsProjectManager implements ProjectManager {
       applyTargetOverrides(written, target);
     } catch (error) {
       if (!(error instanceof AgentCoreCLIError)) throw error;
-      notices.push(`deploying target '${target}' fails until this is fixed: ${error.message}`);
+      // The first line of a validation error names the target again; the issues follow it.
+      const [first = "", ...issues] = error.message.split("\n");
+      notices.push(
+        `target '${target}' no longer deploys:\n${issues.length > 0 ? issues.join("\n") : first}`,
+      );
     }
     return {
       project: { ...project, spec: written },
