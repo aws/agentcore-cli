@@ -110,7 +110,7 @@ import {
   targetOverrideOf,
   targetOverrideWarnings,
 } from "./targetOverrides";
-import { readDeployedState } from "./backends/cdk/deployedState";
+import { readDeployedState, stackReferenceOf } from "./backends/cdk/deployedState";
 import { BOX_INSTALL_HINT, BOX_RELEASE } from "./backends/boxRelease";
 import { getRuntimeTemplateResolver } from "./templates/runtime";
 import {
@@ -2284,11 +2284,12 @@ export class FsProjectManager implements ProjectManager {
       spec: project.spec,
       targetName,
       targetNames: [...new Set([...targets.map(({ name }) => name), targetName])],
+      // Only a target with a recorded stack is deployed: deploy records credentials before synth,
+      // so a first deploy that failed leaves an entry with no stack.
       deployed: new Map(
-        Object.entries(state.targets).map(([name, recorded]) => [
-          name,
-          recorded.targetOverrideRuntimes ?? [],
-        ]),
+        Object.entries(state.targets)
+          .filter(([, recorded]) => stackReferenceOf(recorded) !== undefined)
+          .map(([name, recorded]) => [name, recorded.targetOverrideRuntimes ?? []]),
       ),
     })) {
       yield { type: "warning", message };

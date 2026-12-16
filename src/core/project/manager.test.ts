@@ -2805,6 +2805,31 @@ describe("FsProjectManager.deploy", () => {
     expect(subject.calls).toHaveLength(1);
   });
 
+  test("does not call a removed target's stack deployed when its first deploy failed", async () => {
+    const root = await inTempDirectory();
+    const subject = deployManager();
+    const project = await projectWithTargets(root, targets);
+    project.spec = ProjectSpecSchema.parse({
+      name: "example",
+      version: 2,
+      targetOverrides: { old: { tags: { env: "old" } } },
+    });
+    await mkdir(join(root, "agentcore", ".cli"), { recursive: true });
+    // What a first deploy that stopped after provisioning credentials leaves: no stack.
+    await writeFile(
+      join(root, "agentcore", ".cli", "deployed-state.json"),
+      JSON.stringify({ targets: { old: { resources: { credentials: {} } } } }),
+    );
+
+    const { events } = await deploy(subject.manager, project, "prod");
+
+    const warnings = events.flatMap((event) => (event.type === "warning" ? [event.message] : []));
+    expect(warnings).toEqual([
+      expect.stringContaining('target "old", which aws-targets.json does not'),
+    ]);
+    expect(warnings.join("\n")).not.toContain("still deployed");
+  });
+
   test("refuses a target a migration hasn't finished, for every caller (CLI, TUI, harness dev)", async () => {
     const root = await inTempDirectory();
     const subject = deployManager();
