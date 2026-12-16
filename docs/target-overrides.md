@@ -122,7 +122,12 @@ agentcore remove target-override --target prod --field tags                   # 
 ```
 
 `agentcore remove runtime` removes the runtime's overrides from every target, and
-`agentcore remove all` removes every runtime override and keeps the project tags overrides.
+`agentcore remove all` removes every runtime override and keeps the project tags overrides. Both
+print a line for each runtime override they remove, and list them in `--json` as
+`removedTargetOverrides`, by target and runtime name.
+
+`add target-override` refuses an empty value (`--environment-variables '{}'`), which would override
+nothing.
 
 ## Requirements
 
