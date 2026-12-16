@@ -138,7 +138,7 @@ deploy check for it, and stop with the version to install when the project's CDK
 
 Deploy sets `AGENTCORE_SYNTH_TARGET` for synth, so that a target that has never been deployed
 does not stop the deploy of another. The CDK app honors it, synthesizing only the deployed target's
-stack, from the `@aws/agentcore-cdk` release that exports `applyTargetOverrides`; with an older
+stack, from the `@aws/agentcore-cdk` release that exports `applyTargetOverrides` (1.8.0); with an older
 pin in `agentcore/cdk/package.json`, synth ignores it and still builds every target.
 `agentcore build` and `agentcore migrate` always synthesize every target, and ignore a value of
 `AGENTCORE_SYNTH_TARGET` set in your shell.
