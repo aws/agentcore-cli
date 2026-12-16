@@ -42,7 +42,10 @@ export const AwsDeploymentTargetSchema = z.object({
     .optional(),
   bootstrapQualifier: z
     .string()
-    .regex(/^[A-Za-z0-9_-]{1,10}$/, "Invalid CDK bootstrap qualifier")
+    .regex(
+      /^[a-z0-9-]{1,10}$/,
+      "CDK bootstrap qualifier must be 1 to 10 characters using only lowercase letters, digits, or hyphens",
+    )
     .optional(),
 });
 

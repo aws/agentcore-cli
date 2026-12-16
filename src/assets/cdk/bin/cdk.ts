@@ -26,6 +26,11 @@ try {
     deployedState: project.deployedState,
   })) {
     const target: CdkTarget | undefined = stack.target;
+    // A CDK library that predates bootstrapQualifier read these settings without validating them.
+    const qualifier = target?.bootstrapQualifier;
+    if (qualifier !== undefined && (typeof qualifier !== 'string' || !/^[a-z0-9-]{1,10}$/.test(qualifier))) {
+      throw new Error(`Invalid bootstrapQualifier for target '${target?.name}'. Use 1 to 10 lowercase letters, digits, or hyphens.`);
+    }
     const physicalName = target?.stackName ?? stack.stackName;
     const location = JSON.stringify([stack.env?.account, stack.env?.region, physicalName]);
     if (physicalStacks.has(location)) {
@@ -38,9 +43,9 @@ try {
       env: stack.env,
       tags: stack.tags,
       description: stack.description,
-      synthesizer: boxProject || target?.bootstrapQualifier
+      synthesizer: boxProject || qualifier
         ? new DefaultStackSynthesizer({
-            qualifier: target?.bootstrapQualifier,
+            qualifier,
             bucketPrefix: boxProject ? 'strands-box/' : undefined,
           })
         : undefined,
