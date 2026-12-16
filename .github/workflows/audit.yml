@@ -1,0 +1,30 @@
+# Dependency audit, kept out of the CI workflow on purpose. Advisories are published against
+# dependencies we already lock, so a change that touches none of them can start failing overnight.
+# Run as its own check, on a schedule, so it stays visible without gating unrelated PRs or releases.
+name: audit
+on:
+  push:
+    branches: [v1.x]
+  pull_request:
+    branches: [v1.x]
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - run: bun install --frozen-lockfile
+      - run: bun run audit
