@@ -309,13 +309,19 @@ describe("mergeTargetOverride", () => {
 describe("targetOverrideWarnings", () => {
   const warnings = (
     input: ProjectSpec,
-    options: { targetName?: string; targetNames?: string[]; deployed?: [string, string[]][] } = {},
+    options: {
+      targetName?: string;
+      targetNames?: string[];
+      deployed?: [string, string[]][];
+      teardown?: boolean;
+    } = {},
   ) =>
     targetOverrideWarnings({
       spec: input,
       targetName: options.targetName ?? "prod",
       targetNames: options.targetNames ?? ["prod"],
       deployed: new Map(options.deployed ?? []),
+      teardown: options.teardown ?? false,
     });
 
   test("warns about overrides for a target aws-targets.json does not define", () => {
@@ -338,6 +344,10 @@ describe("targetOverrideWarnings", () => {
       'Target "prod" was last deployed with overrides for runtime "agent", and now has none: ' +
         "this deploy gives it the configuration in agentcore.json.",
     ]);
+  });
+
+  test("does not say a teardown gives the runtimes that lost their overrides agentcore.json's", () => {
+    expect(warnings(spec(), { deployed: [["prod", ["agent"]]], teardown: true })).toEqual([]);
   });
 
   test("gives no warning while the target keeps a runtime override, or never had one", () => {

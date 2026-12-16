@@ -2769,6 +2769,8 @@ describe("FsProjectManager.deploy", () => {
     project.spec = ProjectSpecSchema.parse({
       name: "example",
       version: 2,
+      // Something to deploy: a teardown does not warn about the overrides prod lost.
+      memories: [{ name: "agentMemory", eventExpiryDuration: 30, strategies: [] }],
       targetOverrides: { old: { tags: { env: "old" } }, prdo: { tags: { env: "prod" } } },
     });
     await mkdir(join(root, "agentcore", ".cli"), { recursive: true });
@@ -2802,6 +2804,25 @@ describe("FsProjectManager.deploy", () => {
         ),
       },
     ]);
+    expect(subject.calls).toHaveLength(1);
+  });
+
+  test("does not warn a teardown deploy about the runtime overrides its target lost", async () => {
+    const root = await inTempDirectory();
+    const subject = deployManager();
+    const project = await projectWithTargets(root, targets);
+    project.spec = ProjectSpecSchema.parse({ name: "example", version: 2 });
+    await mkdir(join(root, "agentcore", ".cli"), { recursive: true });
+    await writeFile(
+      join(root, "agentcore", ".cli", "deployed-state.json"),
+      JSON.stringify({
+        targets: { prod: { stackArn: "arn:prod", targetOverrideRuntimes: ["agent"] } },
+      }),
+    );
+
+    const { events } = await deploy(subject.manager, project, "prod");
+
+    expect(events.filter((event) => event.type === "warning")).toEqual([]);
     expect(subject.calls).toHaveLength(1);
   });
 

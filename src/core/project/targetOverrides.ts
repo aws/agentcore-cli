@@ -116,6 +116,8 @@ export type TargetOverrideWarningInput = {
   targetNames: readonly string[];
   /** For each target in deployed-state.json, the runtimes its last deploy overrode. */
   deployed: ReadonlyMap<string, readonly string[]>;
+  /** The project declares nothing to deploy, so this deploy deletes the target's stack. */
+  teardown: boolean;
 };
 
 /**
@@ -124,7 +126,7 @@ export type TargetOverrideWarningInput = {
  * purpose.
  */
 export function targetOverrideWarnings(input: TargetOverrideWarningInput): string[] {
-  const { spec, targetName, targetNames, deployed } = input;
+  const { spec, targetName, targetNames, deployed, teardown } = input;
   const declared = new Set(targetNames);
   const warnings: string[] = [];
   for (const name of Object.keys(spec.targetOverrides ?? {})) {
@@ -140,7 +142,9 @@ export function targetOverrideWarnings(input: TargetOverrideWarningInput): strin
   }
   // Phase 1 compares only whether runtime overrides exist, never their values, which deployed
   // state does not record.
-  const previously = deployed.get(targetName) ?? [];
+  // A teardown gives the runtimes no configuration at all, so saying they get agentcore.json's is
+  // wrong; their overrides went with them.
+  const previously = teardown ? [] : (deployed.get(targetName) ?? []);
   if (previously.length > 0 && overriddenRuntimeNames(spec, targetName).length === 0) {
     warnings.push(
       `Target "${targetName}" was last deployed with overrides for ` +

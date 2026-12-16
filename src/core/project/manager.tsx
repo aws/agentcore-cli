@@ -111,6 +111,7 @@ import {
   targetOverrideWarnings,
 } from "./targetOverrides";
 import { readDeployedState, stackReferenceOf } from "./backends/cdk/deployedState";
+import { declaresNothingDeployable } from "./spec";
 import { BOX_INSTALL_HINT, BOX_RELEASE } from "./backends/boxRelease";
 import { getRuntimeTemplateResolver } from "./templates/runtime";
 import {
@@ -2304,6 +2305,7 @@ export class FsProjectManager implements ProjectManager {
           .filter(([, recorded]) => stackReferenceOf(recorded) !== undefined)
           .map(([name, recorded]) => [name, recorded.targetOverrideRuntimes ?? []]),
       ),
+      teardown: declaresNothingDeployable(project),
     })) {
       yield { type: "warning", message };
     }
