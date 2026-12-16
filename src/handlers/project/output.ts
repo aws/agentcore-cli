@@ -1,3 +1,4 @@
+import type { TargetOverride } from "../../projectSchemas/target-overrides";
 import type { AddResourceInput, Project, RemovedGateway, RemoveResourceInput } from "./types";
 
 export type ProjectMutationResourceType = AddResourceInput["resourceType"] | "gateway-connector";
@@ -35,6 +36,16 @@ export type ProjectMutationResult =
       /** Gateways bound to a removed runtime, removed with it. Only on `remove runtime`. */
       removedGateways?: RemovedGateway[];
     };
+
+/** The `--json` result of `add target-override` and `remove target-override`. */
+export type TargetOverrideMutationResult = {
+  operation: "add" | "remove";
+  project: ProjectReference;
+  targetOverride: { target: string; runtime?: string; field?: string };
+  /** The target's block as agentcore.json now holds it; absent once nothing is left of it. */
+  override?: TargetOverride;
+  notes?: string[];
+};
 
 export function projectReference(project: Project): ProjectReference {
   return {

@@ -394,6 +394,6 @@ export const createAddRuntimeHandler = (config: AddProjectResourceConfig) =>
     },
   });
 
-function toEnvironmentVariables(envVars: Record<string, string> | undefined): EnvVar[] {
+export function toEnvironmentVariables(envVars: Record<string, string> | undefined): EnvVar[] {
   return envVars ? Object.entries(envVars).map(([name, value]) => ({ name, value })) : [];
 }

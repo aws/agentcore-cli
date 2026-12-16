@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { createRootHandler } from "../../index";
 import {
   createSilentLogger,
+  expectError,
   initProject,
   TestCoreClient,
   TestGlobalConfigAccessor,
@@ -896,5 +897,171 @@ describe("project remove in a Box project", () => {
     const spec = await projectSpec(projectRoot);
     expect(spec.projectType).toBe("box");
     expect(spec.agentCoreGateways).toEqual([]);
+  });
+});
+
+describe("project remove target-override", () => {
+  const VPC = {
+    subnets: ["subnet-0aaaaaaaaaaaaaaaa"],
+    securityGroups: ["sg-0aaaaaaaaaaaaaaaa"],
+  };
+
+  async function projectWithOverrides(): Promise<string> {
+    const { projectRoot, cleanup } = await initProject();
+    cleanups.push(cleanup);
+    const spec = await projectSpec(projectRoot);
+    const runtime = (name: string) => ({
+      name,
+      build: "CodeZip",
+      entrypoint: "main.py",
+      codeLocation: `app/${name}`,
+      runtimeVersion: "PYTHON_3_13",
+    });
+    spec.runtimes = [runtime("agent"), runtime("other")];
+    spec.targetOverrides = {
+      prod: {
+        tags: { env: "prod" },
+        runtimes: {
+          agent: { networkMode: "VPC", networkConfig: VPC, tags: { env: "prod" } },
+          other: { envVars: [{ name: "STAGE", value: "prod" }] },
+        },
+      },
+      dev: { runtimes: { agent: { envVars: [{ name: "STAGE", value: "dev" }] } } },
+    };
+    await writeProjectSpec(projectRoot, spec);
+    return projectRoot;
+  }
+
+  test("removes one field of a runtime's override and keeps the rest", async () => {
+    const projectRoot = await projectWithOverrides();
+
+    const { io } = await run([
+      "remove",
+      "target-override",
+      "--target",
+      "prod",
+      "--runtime",
+      "agent",
+      "--field",
+      "tags",
+    ]);
+
+    expect((await projectSpec(projectRoot)).targetOverrides.prod.runtimes.agent).toEqual({
+      networkMode: "VPC",
+      networkConfig: VPC,
+    });
+    expect(io.stderr()).toBe("removed tags of runtime 'agent' for target 'prod' from project");
+  });
+
+  test("removes the objects a removal leaves empty", async () => {
+    const projectRoot = await projectWithOverrides();
+
+    await run(["remove", "target-override", "--target", "dev", "--runtime", "agent"]);
+    expect((await projectSpec(projectRoot)).targetOverrides).not.toHaveProperty("dev");
+
+    await run(["remove", "target-override", "--target", "prod"]);
+    expect(await projectSpec(projectRoot)).not.toHaveProperty("targetOverrides");
+  });
+
+  test("--field tags without --runtime removes the project tags override", async () => {
+    const projectRoot = await projectWithOverrides();
+
+    await run(["remove", "target-override", "--target", "prod", "--field", "tags"]);
+
+    expect((await projectSpec(projectRoot)).targetOverrides.prod).not.toHaveProperty("tags");
+  });
+
+  test("warns, and still removes, when what is left is invalid for the target", async () => {
+    const projectRoot = await projectWithOverrides();
+
+    const { io } = await run([
+      "remove",
+      "target-override",
+      "--target",
+      "prod",
+      "--runtime",
+      "agent",
+      "--field",
+      "networkConfig",
+      "--json",
+    ]);
+
+    const result = JSON.parse(io.stdout());
+    expect(result.override.runtimes.agent).toEqual({ networkMode: "VPC", tags: { env: "prod" } });
+    expect(result.notes).toEqual([
+      expect.stringContaining(
+        "Warning: deploying target 'prod' fails until this is fixed: Target \"prod\"",
+      ),
+    ]);
+    expect((await projectSpec(projectRoot)).targetOverrides.prod.runtimes.agent).toEqual({
+      networkMode: "VPC",
+      tags: { env: "prod" },
+    });
+  });
+
+  test("remove runtime removes the runtime's overrides from every target", async () => {
+    const projectRoot = await projectWithOverrides();
+
+    await run(["remove", "runtime", "--name", "agent"]);
+
+    expect((await projectSpec(projectRoot)).targetOverrides).toEqual({
+      prod: {
+        tags: { env: "prod" },
+        runtimes: { other: { envVars: [{ name: "STAGE", value: "prod" }] } },
+      },
+    });
+  });
+
+  test("remove all keeps the project tags overrides and drops every runtime override", async () => {
+    const projectRoot = await projectWithOverrides();
+
+    await run(["remove", "all", "--yes"]);
+
+    expect((await projectSpec(projectRoot)).targetOverrides).toEqual({
+      prod: { tags: { env: "prod" } },
+    });
+  });
+
+  test.each<
+    [label: string, args: string[], message: string, errorType: Parameters<typeof expectError>[2]]
+  >([
+    ["a missing --target", [], "--target is required option", InputValidationError],
+    ["--name", ["--target", "prod", "--name", "x"], "--name is not valid", InputValidationError],
+    [
+      "a runtime field without --runtime",
+      ["--target", "prod", "--field", "envVars"],
+      "--field envVars is a runtime field",
+      InputValidationError,
+    ],
+    [
+      "a target with no overrides",
+      ["--target", "gamma"],
+      "target 'gamma' has no overrides",
+      ResourceNotFoundError,
+    ],
+    [
+      "a runtime the target does not override",
+      ["--target", "dev", "--runtime", "other"],
+      "target 'dev' has no override for runtime 'other'",
+      ResourceNotFoundError,
+    ],
+    [
+      "a field the runtime's override lacks",
+      ["--target", "dev", "--runtime", "agent", "--field", "tags"],
+      "target 'dev' has no override of tags for runtime 'agent'",
+      ResourceNotFoundError,
+    ],
+  ])("rejects %s", async (_label, args, message, errorType) => {
+    await projectWithOverrides();
+
+    await expectError(run(["remove", "target-override", ...args]), message, errorType);
+  });
+
+  test("--target and --field are refused for other resources", async () => {
+    await projectWithOverrides();
+
+    await expect(run(["remove", "runtime", "--name", "agent", "--target", "prod"])).rejects.toThrow(
+      "--target is valid only when removing a target-override",
+    );
   });
 });

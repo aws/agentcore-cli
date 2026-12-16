@@ -33,6 +33,9 @@ import type {
   RemovedGateway,
   RemoveResourcesResult,
   ScaffoldRuntimeInput,
+  AddTargetOverrideInput,
+  RemoveTargetOverrideInput,
+  TargetOverrideResult,
 } from "../../handlers/project/types";
 import { RESOURCE_LABELS } from "../../handlers/project/types";
 import type { Logger } from "../../logging";
@@ -97,7 +100,12 @@ import {
 } from "./templates/boxProfile";
 import { defaultLogTargetNotice } from "./runtimeProfile/rules/additions";
 import { assertRuntimeV2RegionSupported, validateBoxRuntimes } from "./boxValidation";
-import { applyTargetOverrides, targetOverrideWarnings } from "./targetOverrides";
+import {
+  applyTargetOverrides,
+  dropRuntimeOverrides,
+  mergeTargetOverride,
+  targetOverrideWarnings,
+} from "./targetOverrides";
 import { readDeployedState } from "./backends/cdk/deployedState";
 import { BOX_INSTALL_HINT, BOX_RELEASE } from "./backends/boxRelease";
 import { getRuntimeTemplateResolver } from "./templates/runtime";
@@ -152,6 +160,7 @@ import {
   ProjectStateError,
   RegionUnsupportedFeatureError,
   ResourceNotFoundError,
+  TargetOverrideUnknownResourceError,
 } from "../../errors/errors";
 import { isChinaRegion } from "../partition";
 import z from "zod";
@@ -1479,6 +1488,13 @@ export class FsProjectManager implements ProjectManager {
       // A gateway bound to the runtime (each Box gateway is) goes with the runtime, and its
       // targets go too. A gateway bound to a runtime that does not exist fails validation.
       if (input.resourceType === "runtime" && removed) {
+        newSpec = {
+          ...(newSpec as object),
+          targetOverrides: dropRuntimeOverrides(
+            existingProjectSpec.targetOverrides,
+            (name) => name === input.name,
+          ),
+        };
         const gateways = existingProjectSpec.agentCoreGateways;
         const bound = gateways.filter((gateway) => gateway.boundRuntime === input.name);
         removedGateways = bound.map(({ name, targets }) => ({ name, targetCount: targets.length }));
@@ -1539,6 +1555,99 @@ export class FsProjectManager implements ProjectManager {
     };
   }
 
+  public async addTargetOverride(
+    project: Project,
+    input: AddTargetOverrideInput,
+  ): Promise<TargetOverrideResult> {
+    assertV1Project(project, "add");
+    const specPath = this.getProjectSpecPath(project);
+    const spec = await this.json.read(specPath, ProjectSpecSchema);
+    for (const runtime of Object.keys(input.override.runtimes ?? {})) {
+      if (!spec.runtimes.some(({ name }) => name === runtime)) {
+        throw new TargetOverrideUnknownResourceError(
+          `no runtime named '${runtime}' exists in this project`,
+          { meta: { targetName: input.target, runtimeName: runtime } },
+        );
+      }
+    }
+    const override = mergeTargetOverride(spec.targetOverrides?.[input.target], input.override);
+    const next = ProjectSpecSchema.safeParse({
+      ...spec,
+      targetOverrides: { ...spec.targetOverrides, [input.target]: override },
+    });
+    if (!next.success) {
+      throw new InputValidationError(z.prettifyError(next.error), { cause: next.error });
+    }
+    // Refused before the write, so agentcore.json never holds an override its target cannot deploy.
+    applyTargetOverrides(next.data, input.target);
+    const written = await this.commitSpec(specPath, next.data, undefined);
+    return {
+      project: { ...project, spec: written },
+      override: written.targetOverrides?.[input.target],
+      notices: [],
+    };
+  }
+
+  public async removeTargetOverride(
+    project: Project,
+    input: RemoveTargetOverrideInput,
+  ): Promise<TargetOverrideResult> {
+    assertV1Project(project, "remove");
+    const specPath = this.getProjectSpecPath(project);
+    const spec = await this.json.read(specPath, ProjectSpecSchema);
+    const { target, runtime, field } = input;
+    const overrides = structuredClone(spec.targetOverrides ?? {});
+    const block = overrides[target];
+    if (block === undefined) {
+      throw new ResourceNotFoundError(`target '${target}' has no overrides in this project`);
+    }
+    if (runtime === undefined) {
+      if (field === undefined) {
+        delete overrides[target];
+      } else if (field !== "tags") {
+        throw new InputValidationError(
+          `--field ${field} is a runtime field; pass --runtime to name the runtime`,
+        );
+      } else if (block.tags === undefined) {
+        throw new ResourceNotFoundError(`target '${target}' has no override of tags`);
+      } else {
+        delete block.tags;
+      }
+    } else {
+      const runtimeOverride = block.runtimes?.[runtime];
+      if (runtimeOverride === undefined) {
+        throw new ResourceNotFoundError(
+          `target '${target}' has no override for runtime '${runtime}'`,
+        );
+      }
+      if (field === undefined) {
+        delete block.runtimes![runtime];
+      } else if (runtimeOverride[field] === undefined) {
+        throw new ResourceNotFoundError(
+          `target '${target}' has no override of ${field} for runtime '${runtime}'`,
+        );
+      } else {
+        delete runtimeOverride[field];
+      }
+    }
+    const targetOverrides = dropRuntimeOverrides(overrides, () => false);
+    const written = await this.commitSpec(specPath, { ...spec, targetOverrides }, undefined);
+    // Removing part of an override can leave the rest invalid (networkMode VPC without its
+    // networkConfig). Written anyway, so a user can take an override apart in any order, but said.
+    const notices: string[] = [];
+    try {
+      applyTargetOverrides(written, target);
+    } catch (error) {
+      if (!(error instanceof AgentCoreCLIError)) throw error;
+      notices.push(`deploying target '${target}' fails until this is fixed: ${error.message}`);
+    }
+    return {
+      project: { ...project, spec: written },
+      override: written.targetOverrides?.[target],
+      notices,
+    };
+  }
+
   public async removeAllResources(project: Project): Promise<RemoveResourcesResult> {
     assertV1Project(project, "remove all");
     const agentCoreSpecPath = this.getProjectSpecPath(project);
@@ -1575,6 +1684,9 @@ export class FsProjectManager implements ProjectManager {
       harnesses: [],
       toolRuntimes: undefined,
       payments: undefined,
+      // Project tags overrides survive with the project tags; runtime overrides go with the
+      // runtimes, or the teardown deploy would stop on an override of a runtime that is gone.
+      targetOverrides: dropRuntimeOverrides(existingProjectSpec.targetOverrides, () => true),
     };
 
     const newProjectSpec = await this.commitSpec(agentCoreSpecPath, newSpec, envFile, () =>

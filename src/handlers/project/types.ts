@@ -22,6 +22,10 @@ import {
 import type { AgentCoreGateway, AgentCoreGatewayTarget } from "../../projectSchemas/gateway";
 import type { PolicyEngineSchema, PolicySchema } from "../../projectSchemas/policy";
 import type { AwsDeploymentTarget } from "../../projectSchemas/aws-targets";
+import type {
+  OverridableRuntimeField,
+  TargetOverride,
+} from "../../projectSchemas/target-overrides";
 import type { ProgressEvent } from "../../tui/progress";
 import type { AwsCredentialProvider } from "../../core/types";
 import type { LegacyProjectInfo } from "../../core/project/legacy/types";
@@ -584,6 +588,32 @@ export type RemoveResourceInput =
       name: string;
     };
 
+/** Input for {@link ProjectManager.addTargetOverride}. */
+export type AddTargetOverrideInput = {
+  /** The deployment target name the override applies to. */
+  target: string;
+  /** What to merge into the target's block, by the rules deploy merges the block into the spec. */
+  override: TargetOverride;
+};
+
+/** Input for {@link ProjectManager.removeTargetOverride}. */
+export type RemoveTargetOverrideInput = {
+  target: string;
+  /** Only this runtime's override; the whole block of the target when omitted. */
+  runtime?: string;
+  /** Only this field: of `runtime` when it is set, else the target's project tags. */
+  field?: OverridableRuntimeField;
+};
+
+/** The outcome of {@link ProjectManager.addTargetOverride} or `removeTargetOverride`. */
+export type TargetOverrideResult = {
+  project: Project;
+  /** The target's block as written; absent once nothing is left of it. */
+  override?: TargetOverride;
+  /** What the change leaves the user should know, such as a target spec that is now invalid. */
+  notices: string[];
+};
+
 /** The shared outcome of a spec-level removal. */
 export type RemoveResourcesResult = {
   project: Project;
@@ -694,6 +724,19 @@ export interface ProjectManager {
    * deploy can tear down the target's stack.
    */
   removeAllResources(project: Project): Promise<RemoveResourcesResult>;
+
+  /**
+   * Merges an override into `targetOverrides.<target>` of agentcore.json. Refuses an override of
+   * a runtime the project lacks, and one that leaves the target's effective spec invalid,
+   * writing nothing.
+   */
+  addTargetOverride(project: Project, input: AddTargetOverrideInput): Promise<TargetOverrideResult>;
+
+  /** Removes a target's block, one runtime's override, or one field, and the parents it empties. */
+  removeTargetOverride(
+    project: Project,
+    input: RemoveTargetOverrideInput,
+  ): Promise<TargetOverrideResult>;
 
   /**
    * Convert a harness into an editable Strands runtime agent: render the agent

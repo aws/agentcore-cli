@@ -78,6 +78,7 @@ describe("createRootHandler", () => {
       "config-bundle",
       "payment-manager",
       "payment-connector",
+      "target-override",
     ]);
   });
 
