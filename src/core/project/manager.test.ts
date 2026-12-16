@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { parse } from "smol-toml";
 import { existsSync, readdirSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { writeMigrationState } from "./migrate/journal";
 import { dirname, join, relative } from "node:path";
 import { homedir, tmpdir } from "node:os";
@@ -605,6 +605,25 @@ describe("FsProjectManager.create", () => {
       UV_MANAGED_PYTHON: "1",
       UV_PYTHON_INSTALL_DIR: join(homedir(), ".local", "share", "uv", "python"),
     });
+  });
+
+  test("syncs a boxed agent's venv on the real home folder when the home folder is a link", async () => {
+    const directory = await inTempDirectory();
+    const realHome = join(directory, "local-home");
+    const linkedHome = join(directory, "home");
+    await mkdir(realHome);
+    await symlink(realHome, linkedHome);
+    const { manager: subject, commands } = manager({ ...process.env, HOME: linkedHome });
+    await runCreate(subject, { name: "example", scaffoldRuntimeInput: AGENT_PYTHON_STRANDS_BOX });
+
+    // Box shows the box `${{ home }}` by its real path, so a venv that names its Python through
+    // the link cannot find the standard library inside the box.
+    expect(commands).toContainEqual(
+      expect.objectContaining({
+        command: ["uv", "sync"],
+        UV_PYTHON_INSTALL_DIR: join(realHome, ".local", "share", "uv", "python"),
+      }),
+    );
   });
 
   test("checks for box only for a CodeZip Box template, whose dev runs the box on PATH", async () => {
