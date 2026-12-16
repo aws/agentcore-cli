@@ -619,7 +619,15 @@ export type RemoveResourcesResult = {
   project: Project;
   /** .env.local keys deleted because the removed credential(s) reserved them. */
   removedEnvKeys: string[];
+  /**
+   * The runtime overrides removed with their runtime, by target. An override of a runtime that is
+   * gone stops every deploy of its target, so `remove runtime` and `remove all` take them along.
+   */
+  removedTargetOverrides: RemovedTargetOverride[];
 };
+
+/** A runtime's override in one target's `targetOverrides` block, by name only, never its values. */
+export type RemovedTargetOverride = { target: string; runtime: string };
 
 /** A gateway removed together with another resource, as a gateway bound to a removed runtime. */
 export type RemovedGateway = { name: string; targetCount: number };

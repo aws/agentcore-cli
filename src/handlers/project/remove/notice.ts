@@ -1,4 +1,4 @@
-import type { RemovedGateway } from "../types";
+import type { RemovedGateway, RemovedTargetOverride } from "../types";
 import type { ProjectMutationResourceType } from "../output";
 
 export const APP_CODE_RETAINED_NOTICE =
@@ -44,4 +44,12 @@ function targetsPhrase(count: number, names?: readonly string[]): string {
   if (count === 0) return "";
   const noun = count === 1 ? "target" : "targets";
   return names ? ` and its ${noun} ${names.join(", ")}` : ` and its ${count} ${noun}`;
+}
+
+/** One line for each runtime override a removal took along, as the gateway cascade reports its gateways. */
+export function removedTargetOverrideLines(removed: readonly RemovedTargetOverride[]): string[] {
+  return removed.map(
+    ({ target, runtime }) =>
+      `removed target override of runtime '${runtime}' for target '${target}'`,
+  );
 }

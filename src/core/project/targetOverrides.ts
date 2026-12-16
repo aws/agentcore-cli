@@ -2,6 +2,7 @@ import { TargetOverrideUnknownResourceError, TargetOverrideValidationError } fro
 import { ProjectSpecSchema, type ProjectSpec } from "../../projectSchemas/project";
 import type { EnvVar, NetworkConfig, ProjectRuntime } from "../../projectSchemas/runtime";
 import type { Tags } from "../../projectSchemas/tags";
+import type { RemovedTargetOverride } from "../../handlers/project/types";
 import type {
   RuntimeOverride,
   TargetOverride,
@@ -205,6 +206,18 @@ export function dropRuntimeOverrides(
     if (Object.keys(next).length > 0) kept[target] = next;
   }
   return Object.keys(kept).length > 0 ? kept : undefined;
+}
+
+/** Each runtime override in `overrides` that `drop` names, by target, for a removal to report. */
+export function droppedRuntimeOverrides(
+  overrides: TargetOverrides | undefined,
+  drop: (runtimeName: string) => boolean,
+): RemovedTargetOverride[] {
+  return Object.entries(overrides ?? {}).flatMap(([target, block]) =>
+    Object.keys(block.runtimes ?? {})
+      .filter(drop)
+      .map((runtime) => ({ target, runtime })),
+  );
 }
 
 function overrideRuntime(runtime: ProjectRuntime, override: RuntimeOverride): ProjectRuntime {

@@ -31,6 +31,7 @@ import type {
   RemoveResourceInput,
   RemoveResourceResult,
   RemovedGateway,
+  RemovedTargetOverride,
   RemoveResourcesResult,
   ScaffoldRuntimeInput,
   AddTargetOverrideInput,
@@ -102,6 +103,7 @@ import { defaultLogTargetNotice } from "./runtimeProfile/rules/additions";
 import { assertRuntimeV2RegionSupported, validateBoxRuntimes } from "./boxValidation";
 import {
   applyTargetOverrides,
+  droppedRuntimeOverrides,
   dropRuntimeOverrides,
   mergeTargetOverride,
   ownValue,
@@ -1364,6 +1366,7 @@ export class FsProjectManager implements ProjectManager {
     let newSpec: unknown;
     let removedResource = input;
     let removedGateways: RemovedGateway[] = [];
+    let removedTargetOverrides: RemovedTargetOverride[] = [];
     let notices: string[] = [];
     if (input.resourceType === "policy") {
       const candidates = existingProjectSpec.policyEngines.filter((engine) =>
@@ -1490,6 +1493,10 @@ export class FsProjectManager implements ProjectManager {
       // A gateway bound to the runtime (each Box gateway is) goes with the runtime, and its
       // targets go too. A gateway bound to a runtime that does not exist fails validation.
       if (input.resourceType === "runtime" && removed) {
+        removedTargetOverrides = droppedRuntimeOverrides(
+          existingProjectSpec.targetOverrides,
+          (name) => name === input.name,
+        );
         newSpec = {
           ...(newSpec as object),
           targetOverrides: dropRuntimeOverrides(
@@ -1553,6 +1560,7 @@ export class FsProjectManager implements ProjectManager {
       removedEnvKeys,
       removedResource,
       removedGateways,
+      removedTargetOverrides,
       notices,
     };
   }
@@ -1702,6 +1710,10 @@ export class FsProjectManager implements ProjectManager {
     return {
       project: { ...project, spec: newProjectSpec },
       removedEnvKeys,
+      removedTargetOverrides: droppedRuntimeOverrides(
+        existingProjectSpec.targetOverrides,
+        () => true,
+      ),
     };
   }
 

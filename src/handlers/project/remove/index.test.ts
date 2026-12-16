@@ -699,6 +699,7 @@ describe("project remove all", () => {
       project: { name: "TestProject", path: projectRoot },
       resource: { type: "all" },
       removedEnvironmentKeys: [envKey],
+      removedTargetOverrides: [],
     });
   });
 
@@ -876,6 +877,7 @@ describe("project remove in a Box project", () => {
       resource: { type: "runtime", name: "agent" },
       removedEnvironmentKeys: [],
       removedGateways: [{ name: "agent-box-egress", targetCount: 1 }],
+      removedTargetOverrides: [],
     });
   });
 
@@ -999,11 +1001,15 @@ describe("project remove target-override", () => {
     });
   });
 
-  test("remove runtime removes the runtime's overrides from every target", async () => {
+  test("remove runtime removes the runtime's overrides from every target, and says so", async () => {
     const projectRoot = await projectWithOverrides();
 
-    await run(["remove", "runtime", "--name", "agent"]);
+    const { io } = await run(["remove", "runtime", "--name", "agent"]);
 
+    expect(io.stderr()).toContain(
+      "removed target override of runtime 'agent' for target 'prod'\n" +
+        "removed target override of runtime 'agent' for target 'dev'",
+    );
     expect((await projectSpec(projectRoot)).targetOverrides).toEqual({
       prod: {
         tags: { env: "prod" },
@@ -1012,11 +1018,26 @@ describe("project remove target-override", () => {
     });
   });
 
+  test("remove runtime --json lists the removed overrides by name, without their values", async () => {
+    await projectWithOverrides();
+
+    const { io } = await run(["remove", "runtime", "--name", "other", "--json"]);
+
+    const result = JSON.parse(io.stdout());
+    expect(result.removedTargetOverrides).toEqual([{ target: "prod", runtime: "other" }]);
+    expect(io.stdout()).not.toContain("STAGE");
+  });
+
   test("remove all keeps the project tags overrides and drops every runtime override", async () => {
     const projectRoot = await projectWithOverrides();
 
-    await run(["remove", "all", "--yes"]);
+    const { io } = await run(["remove", "all", "--yes", "--json"]);
 
+    expect(JSON.parse(io.stdout()).removedTargetOverrides).toEqual([
+      { target: "prod", runtime: "agent" },
+      { target: "prod", runtime: "other" },
+      { target: "dev", runtime: "agent" },
+    ]);
     expect((await projectSpec(projectRoot)).targetOverrides).toEqual({
       prod: { tags: { env: "prod" } },
     });

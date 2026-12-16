@@ -24,7 +24,12 @@ import {
   type ProjectMutationResult,
   type TargetOverrideMutationResult,
 } from "../output";
-import { APP_CODE_RETAINED_NOTICE, boundGatewayLines, shouldShowAppCodeNotice } from "./notice";
+import {
+  APP_CODE_RETAINED_NOTICE,
+  boundGatewayLines,
+  removedTargetOverrideLines,
+  shouldShowAppCodeNotice,
+} from "./notice";
 
 type RemoveProjectResourceConfig = {
   projectManager: ProjectManager;
@@ -138,9 +143,13 @@ export const createRemoveProjectHandler = (config: RemoveProjectResourceConfig) 
             project: projectReference(result.project),
             resource: { type: "all" },
             removedEnvironmentKeys: result.removedEnvKeys,
+            removedTargetOverrides: result.removedTargetOverrides,
           },
           () => {
             config.io.stderr.write("removed all resources from project\n");
+            for (const line of removedTargetOverrideLines(result.removedTargetOverrides)) {
+              config.io.stderr.write(`${line}\n`);
+            }
             config.io.stderr.write(`${APP_CODE_RETAINED_NOTICE}\n`);
           },
         );
@@ -201,11 +210,17 @@ export const createRemoveProjectHandler = (config: RemoveProjectResourceConfig) 
           project: projectReference(result.project),
           resource: projectMutationResource(resource, name, result.removedResource),
           removedEnvironmentKeys: result.removedEnvKeys,
-          ...(resource === "runtime" && { removedGateways: result.removedGateways }),
+          ...(resource === "runtime" && {
+            removedGateways: result.removedGateways,
+            removedTargetOverrides: result.removedTargetOverrides,
+          }),
         },
         () => {
           config.io.stderr.write(`removed ${resource} with name '${name}' from project\n`);
           for (const line of boundGatewayLines(name, result.removedGateways)) {
+            config.io.stderr.write(`${line}\n`);
+          }
+          for (const line of removedTargetOverrideLines(result.removedTargetOverrides)) {
             config.io.stderr.write(`${line}\n`);
           }
           if (showAppCodeNotice) {
