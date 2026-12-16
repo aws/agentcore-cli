@@ -282,6 +282,75 @@ describe("project add target-override", () => {
     );
   });
 
+  test("hints --network-mode VPC when only the added override sets networkConfig on a PUBLIC target", async () => {
+    const projectRoot = await projectWithRuntime();
+    await run([
+      "add",
+      "target-override",
+      "--target",
+      "prod",
+      "--runtime",
+      "agent",
+      "--network-mode",
+      "PUBLIC",
+    ]);
+    const before = await readFile(specPath(projectRoot), "utf-8");
+
+    const error = await run([
+      "add",
+      "target-override",
+      "--target",
+      "prod",
+      "--runtime",
+      "agent",
+      "--network-config",
+      JSON.stringify({ subnets: [SUBNET], securityGroups: [SG] }),
+    ]).catch((caught: Error) => caught);
+
+    expect(error).toBeInstanceOf(TargetOverrideValidationError);
+    expect((error as Error).message).toContain(
+      "--network-config needs networkMode VPC, and runtime 'agent' is PUBLIC for target 'prod': " +
+        "pass --network-mode VPC with it, or drop --network-config.",
+    );
+    // The stored override has no networkConfig, so pointing at `remove target-override` would fail.
+    expect((error as Error).message).not.toContain("remove it first");
+    expect((error as Error).message).not.toContain("cannot unset");
+    expect(await readFile(specPath(projectRoot), "utf-8")).toBe(before);
+  });
+
+  test("hints only --network-mode VPC when the patch adds a networkConfig the base also sets", async () => {
+    const projectRoot = await projectWithRuntime();
+    const spec = await readSpec(projectRoot);
+    Object.assign((spec.runtimes as Record<string, unknown>[])[0]!, {
+      networkMode: "VPC",
+      networkConfig: { subnets: [SUBNET], securityGroups: [SG] },
+    });
+    await writeFile(specPath(projectRoot), JSON.stringify(spec, null, 2));
+    const before = await readFile(specPath(projectRoot), "utf-8");
+
+    const error = await run([
+      "add",
+      "target-override",
+      "--target",
+      "prod",
+      "--runtime",
+      "agent",
+      "--network-mode",
+      "PUBLIC",
+      "--network-config",
+      JSON.stringify({ subnets: [OTHER_SUBNET] }),
+    ]).catch((caught: Error) => caught);
+
+    expect(error).toBeInstanceOf(TargetOverrideValidationError);
+    expect((error as Error).message).toContain(
+      "--network-config needs networkMode VPC, and runtime 'agent' is PUBLIC for target 'prod': " +
+        "pass --network-mode VPC with it.",
+    );
+    expect((error as Error).message).not.toContain("drop --network-config");
+    expect((error as Error).message).not.toContain("cannot unset");
+    expect(await readFile(specPath(projectRoot), "utf-8")).toBe(before);
+  });
+
   test.each<
     [label: string, extra: string[], message: string, errorType?: Parameters<typeof expectError>[2]]
   >([

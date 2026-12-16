@@ -175,21 +175,35 @@ function withNetworkConfigHint(
   if (!(error instanceof TargetOverrideValidationError) || error.meta.preexisting === true) {
     return error;
   }
-  const merged = mergeTargetOverride(targetOverrideOf(project.spec, target), patch);
+  const stored = targetOverrideOf(project.spec, target);
+  const merged = mergeTargetOverride(stored, patch);
+  const sets = (override: TargetOverride | undefined, runtime: string) =>
+    Object.keys(ownValue(override?.runtimes, runtime)?.networkConfig ?? {}).length > 0;
   const hints = project.spec.runtimes.flatMap((runtime) => {
-    const override = ownValue(merged.runtimes, runtime.name);
-    const fromOverride = Object.keys(override?.networkConfig ?? {}).length > 0;
-    const mode = override?.networkMode;
+    const mode = ownValue(merged.runtimes, runtime.name)?.networkMode;
     // Only a switch away from VPC: a networkConfig with no VPC mode at all needs --network-mode.
     if (mode === undefined || mode === "VPC") return [];
-    if (!fromOverride && runtime.networkConfig === undefined) return [];
-    return [
-      fromOverride
-        ? `targetOverrides.${target} sets networkConfig for runtime '${runtime.name}'; remove it ` +
+    // Checked first: removing the stored networkConfig would not help while this command adds one.
+    if (sets(patch, runtime.name)) {
+      // Dropping the flag fixes nothing while the stored override or the base keeps a networkConfig.
+      const kept = sets(stored, runtime.name) || runtime.networkConfig !== undefined;
+      return [
+        `--network-config needs networkMode VPC, and runtime '${runtime.name}' is ${mode} for ` +
+          `target '${target}': pass --network-mode VPC with it` +
+          (kept ? "." : ", or drop --network-config."),
+      ];
+    }
+    if (sets(stored, runtime.name)) {
+      return [
+        `targetOverrides.${target} sets networkConfig for runtime '${runtime.name}'; remove it ` +
           `first: agentcore remove target-override --target ${target} --runtime ${runtime.name} ` +
-          "--field networkConfig"
-        : `An override cannot unset networkConfig. Make runtime '${runtime.name}' PUBLIC in ` +
-          "agentcore.json and set the VPC in the overrides of the targets that use one.",
+          "--field networkConfig",
+      ];
+    }
+    if (runtime.networkConfig === undefined) return [];
+    return [
+      `An override cannot unset networkConfig. Make runtime '${runtime.name}' PUBLIC in ` +
+        "agentcore.json and set the VPC in the overrides of the targets that use one.",
     ];
   });
   if (hints.length === 0) return error;
