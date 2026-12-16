@@ -396,6 +396,7 @@ export class FsProjectMigrator implements ProjectMigrator {
         (store ??=
           this.templateStore?.(target) ??
           bootstrapBucketStore({
+            stackName: entry.stackName,
             cloudFormation: entry.client!,
             credentials: entry.credentials!,
             region: target.region,
