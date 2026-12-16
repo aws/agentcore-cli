@@ -188,6 +188,65 @@ describe("project add target-override", () => {
     expect(await readFile(specPath(projectRoot), "utf-8")).toBe(before);
   });
 
+  test("hints how to switch to PUBLIC when the base runtime sets networkConfig", async () => {
+    const projectRoot = await projectWithRuntime();
+    const spec = await readSpec(projectRoot);
+    Object.assign((spec.runtimes as Record<string, unknown>[])[0]!, {
+      networkMode: "VPC",
+      networkConfig: { subnets: [SUBNET], securityGroups: [SG] },
+    });
+    await writeFile(specPath(projectRoot), JSON.stringify(spec, null, 2));
+
+    await expectError(
+      run([
+        "add",
+        "target-override",
+        "--target",
+        "prod",
+        "--runtime",
+        "agent",
+        "--network-mode",
+        "PUBLIC",
+      ]),
+      "networkConfig is only allowed when networkMode is VPC\n" +
+        "An override cannot unset networkConfig. Make runtime 'agent' PUBLIC in agentcore.json " +
+        "and set the VPC in the overrides of the targets that use one.",
+      TargetOverrideValidationError,
+    );
+  });
+
+  test("hints removing the target's networkConfig when its own override sets it", async () => {
+    await projectWithRuntime();
+    await run([
+      "add",
+      "target-override",
+      "--target",
+      "prod",
+      "--runtime",
+      "agent",
+      "--network-mode",
+      "VPC",
+      "--network-config",
+      JSON.stringify({ subnets: [SUBNET], securityGroups: [SG] }),
+    ]);
+
+    await expectError(
+      run([
+        "add",
+        "target-override",
+        "--target",
+        "prod",
+        "--runtime",
+        "agent",
+        "--network-mode",
+        "PUBLIC",
+      ]),
+      "targetOverrides.prod sets networkConfig for runtime 'agent'; remove it first: " +
+        "agentcore remove target-override --target prod --runtime agent --field networkConfig",
+      TargetOverrideValidationError,
+    );
+  });
+
   test.each<
     [label: string, extra: string[], message: string, errorType?: Parameters<typeof expectError>[2]]
   >([

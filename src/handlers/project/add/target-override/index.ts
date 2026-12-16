@@ -1,5 +1,10 @@
 import z from "zod";
-import { InputValidationError } from "../../../../errors";
+import { InputValidationError, TargetOverrideValidationError } from "../../../../errors";
+import {
+  mergeTargetOverride,
+  ownValue,
+  targetOverrideOf,
+} from "../../../../core/project/targetOverrides";
 import { createHandler, flag, ProjectKey } from "../../../../router";
 import { formatZodError } from "../../../../router/schema";
 import { DeploymentTargetNameSchema } from "../../../../projectSchemas/aws-targets";
@@ -7,10 +12,12 @@ import { NetworkModeSchema } from "../../../../projectSchemas/constants";
 import {
   TargetOverrideSchema,
   type RuntimeOverride,
+  type TargetOverride,
 } from "../../../../projectSchemas/target-overrides";
 import { parseJsonFlag, parseTags, renderResult, tagsFlag } from "../../../utils";
 import { projectReference, type TargetOverrideMutationResult } from "../../output";
 import { toEnvironmentVariables } from "../runtime";
+import type { Project } from "../../types";
 import type { AddProjectResourceConfig } from "../types";
 import { environmentVariablesHelp, networkConfigHelp } from "./parameterHelp";
 
@@ -109,10 +116,11 @@ export const createAddTargetOverrideHandler = (config: AddProjectResourceConfig)
         });
       }
 
-      const result = await config.projectManager.addTargetOverride(project, {
-        target: flags.target,
-        override: parsed.data,
-      });
+      const result = await config.projectManager
+        .addTargetOverride(project, { target: flags.target, override: parsed.data })
+        .catch((error: unknown) => {
+          throw withNetworkConfigHint(error, project, flags.target, parsed.data);
+        });
       const declared = (await config.projectManager.listTargets(project)).some(
         ({ name }) => name === flags.target,
       );
@@ -152,3 +160,42 @@ export const createAddTargetOverrideHandler = (config: AddProjectResourceConfig)
       );
     },
   });
+
+const PUBLIC_WITH_NETWORK_CONFIG = "networkConfig is only allowed when networkMode is VPC";
+
+/**
+ * An override cannot unset a field, so a target that switches a runtime to PUBLIC keeps a
+ * networkConfig and fails with a message that says what is wrong but not what to do. The fix
+ * depends on where that networkConfig comes from, which only this command knows to ask.
+ */
+function withNetworkConfigHint(
+  error: unknown,
+  project: Project,
+  target: string,
+  patch: TargetOverride,
+): unknown {
+  if (!(error instanceof TargetOverrideValidationError) || !(error.cause instanceof z.ZodError)) {
+    return error;
+  }
+  const hints = error.cause.issues.flatMap((issue) => {
+    const [head, index] = issue.path;
+    if (issue.message !== PUBLIC_WITH_NETWORK_CONFIG || head !== "runtimes") return [];
+    const runtime = typeof index === "number" ? project.spec.runtimes[index]?.name : undefined;
+    if (runtime === undefined) return [];
+    const merged = mergeTargetOverride(targetOverrideOf(project.spec, target), patch);
+    const fromOverride =
+      Object.keys(ownValue(merged.runtimes, runtime)?.networkConfig ?? {}).length > 0;
+    return [
+      fromOverride
+        ? `targetOverrides.${target} sets networkConfig for runtime '${runtime}'; remove it first: ` +
+          `agentcore remove target-override --target ${target} --runtime ${runtime} --field networkConfig`
+        : `An override cannot unset networkConfig. Make runtime '${runtime}' PUBLIC in ` +
+          "agentcore.json and set the VPC in the overrides of the targets that use one.",
+    ];
+  });
+  if (hints.length === 0) return error;
+  return new TargetOverrideValidationError(`${error.message}\n${hints.join("\n")}`, {
+    cause: error.cause,
+    meta: error.meta,
+  });
+}
