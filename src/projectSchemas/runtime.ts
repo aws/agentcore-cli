@@ -485,7 +485,8 @@ export const ProjectRuntimeSchema = z
     modelId: z.string().min(1).optional(),
     description: z.string().max(200).optional(),
     build: BuildTypeSchema,
-    entrypoint: EntrypointSchema,
+    /** Required for CodeZip builds. Optional for container builds: the image's own command runs. */
+    entrypoint: EntrypointSchema.optional(),
     codeLocation: DirectoryPathSchema,
     /**
      * An existing private or public ECR image to deploy, with `build: "Container"`.
@@ -627,6 +628,13 @@ export const ProjectRuntimeSchema = z
         code: "custom",
         message: "runtimeVersion is required for CodeZip builds",
         path: ["runtimeVersion"],
+      });
+    }
+    if (data.build === "CodeZip" && !data.entrypoint) {
+      ctx.addIssue({
+        code: "custom",
+        message: "entrypoint is required for CodeZip builds",
+        path: ["entrypoint"],
       });
     }
     for (const field of ["dockerfile", "buildContextPath", "customDockerBuildArgs"] as const) {

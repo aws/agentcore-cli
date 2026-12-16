@@ -89,7 +89,7 @@ export type RuntimeLanguageFlag = keyof typeof RUNTIME_LANGUAGES;
 /** What `add runtime` prints after adding a docs-only runtime. */
 export function runtimeDocsAddedMessage(
   name: string,
-  language: "Python" | "TypeScript",
+  language: "Python" | "TypeScript" | undefined,
   protocol: ProtocolMode,
   containerUri?: string,
 ): string {
@@ -102,7 +102,7 @@ export function runtimeDocsAddedMessage(
     ].join("\n");
   const folder = `app/${name}`;
   return [
-    `added runtime "${name}" (${language}, ${protocol})`,
+    `added runtime "${name}" (${language ?? "container"}, ${protocol})`,
     "",
     "next steps:",
     `  1. write your agent in ${folder}/`,
@@ -121,7 +121,7 @@ export const createAddRuntimeHandler = (config: AddProjectResourceConfig) =>
       flag("name", "the name of the Runtime", AgentNameSchema, { group: CONFIGURATION }),
       flag(
         "language",
-        "language you will write the Runtime in: python or typescript (required unless --agent-id imports a Bedrock Agent or --build-config sets containerUri)",
+        "language you will write the Runtime in: python or typescript (required unless --agent-id imports a Bedrock Agent or --build-config sets a Container or ContainerLocal build or containerUri)",
         z.enum(["python", "typescript"]).optional(),
         { group: CONFIGURATION },
       ),
@@ -272,9 +272,15 @@ export const createAddRuntimeHandler = (config: AddProjectResourceConfig) =>
               `--${offending} cannot be combined with it`,
           );
         }
-      } else if (flags.language === undefined && buildConfig?.containerUri === undefined) {
+      } else if (
+        flags.language === undefined &&
+        buildConfig?.containerUri === undefined &&
+        buildConfig?.build !== "Container" &&
+        buildConfig?.build !== "ContainerLocal"
+      ) {
         throw new InputValidationError(
-          "required option '--language <language>' not specified: pass python or typescript",
+          "required option '--language <language>' not specified: pass python or typescript, " +
+            'or a container build in --build-config (for example {"build":"Container","dockerfile":"Dockerfile"})',
         );
       }
 
@@ -380,8 +386,9 @@ export const createAddRuntimeHandler = (config: AddProjectResourceConfig) =>
         return;
       }
 
-      // The language only names the docs; a pre-built image writes none.
-      const language = RUNTIME_LANGUAGES[flags.language ?? "python"];
+      // The language names the docs and the entrypoint. A container build without
+      // one gets container docs and no entrypoint; a pre-built image writes no docs.
+      const language = flags.language === undefined ? undefined : RUNTIME_LANGUAGES[flags.language];
       const protocol = flags.protocol ?? "HTTP";
       await addProjectResource(
         ctx,

@@ -374,6 +374,26 @@ describe("build", () => {
     );
   });
 
+  test("a container runtime without an entrypoint syncs and deploys as it is", async () => {
+    const root = await project({ "app/search/Dockerfile": "FROM scratch\n" });
+    const { entrypoint: _entrypoint, runtimeVersion: _runtimeVersion, ...base } = runtime();
+    const container: ProjectRuntime = { ...base, build: "Container", dockerfile: "Dockerfile" };
+    expect(prepareRuntimes(root, [container], "deploy")).toEqual({
+      runtimes: [container],
+      changed: [],
+      messages: [],
+    });
+  });
+
+  test("going back to CodeZip from a container without an entrypoint names the entrypoint", async () => {
+    const root = await project({});
+    const { entrypoint: _entrypoint, runtimeVersion: _runtimeVersion, ...base } = runtime();
+    const container: ProjectRuntime = { ...base, build: "Container", dockerfile: "Dockerfile" };
+    expect(() => prepareRuntimes(root, [container], "deploy")).toThrow(
+      'add "runtimeVersion" (for example "PYTHON_3_14"), and add "entrypoint" (for example "main.py")',
+    );
+  });
+
   test("the precheck names every container-only field a runtime has to drop to go back", async () => {
     const root = await project({ "app/search/main.py": "", "docker/": "" });
     const container = runtime({
