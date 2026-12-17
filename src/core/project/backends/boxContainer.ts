@@ -139,12 +139,13 @@ export async function stageBoxImage(
   profileText: string,
   policies: readonly PolicyFileCopy[],
   folder: string = BOX_IMAGE_DIST,
+  release: BoxRelease = BOX_RELEASE,
 ): Promise<void> {
   const dist = join(context, folder);
   await rm(dist, { recursive: true, force: true });
   await mkdir(dist, { recursive: true });
   await writeFile(join(dist, "profile.toml"), profileText);
-  await writeFile(join(dist, BOX_RELEASE_ENV), boxReleaseEnv(BOX_RELEASE));
+  await writeFile(join(dist, BOX_RELEASE_ENV), boxReleaseEnv(release));
   for (const { from, relative } of policies) {
     const to = join(dist, ...relative.split("/"));
     await mkdir(dirname(to), { recursive: true });
