@@ -37,8 +37,11 @@ type BoxDevRunnerConfig = {
   processEnv?: NodeJS.ProcessEnv;
   /** The platform, whose rules for variable names apply to `processEnv`; tests inject one. */
   platform?: NodeJS.Platform;
-  /** The host's system library folders the agent gets; hostLibraryFolders() by default. */
-  hostLibraries?: readonly string[];
+  /**
+   * The host's system library folders the agent gets, from hostLibraryFolders(). Required, so a
+   * caller picks them and a profile does not vary by machine without anyone choosing it.
+   */
+  hostLibraries: readonly string[];
 };
 
 /** The multiarch folders Debian and Ubuntu keep their shared libraries in. */
@@ -120,7 +123,7 @@ export class BoxDevRunner implements DevRunner {
     this.checkTool = config.checkTool ?? requireTool;
     this.processEnv = config.processEnv ?? process.env;
     this.platform = config.platform ?? process.platform;
-    this.hostLibraries = config.hostLibraries ?? hostLibraryFolders();
+    this.hostLibraries = config.hostLibraries;
   }
 
   public async *run(input: DevServerInput): AsyncGenerator<DevEvent, void> {
