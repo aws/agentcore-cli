@@ -20,17 +20,29 @@ describe("parseTimeString", () => {
     expect(() => parseTimeString("5x", now)).toThrow('Invalid time string: "5x"');
   });
 
-  test.each(["5", "60", "45", "30", "0", "2026", "1709391000", "999999999999", " 5 "])(
-    "rejects bare numbers without a duration unit: %s",
-    (input) => {
-      expect(() => parseTimeString(input, now)).toThrow(
-        new InputValidationError(
-          `Invalid time string: "${input}". Use relative durations (5m, 1h, 2d), ` +
-            'ISO 8601, epoch ms, or "now".',
-        ),
-      );
-    },
-  );
+  test.each([
+    "5",
+    "60",
+    "45",
+    "30",
+    "0",
+    "2026",
+    "1709391000",
+    "999999999999",
+    " 5 ",
+    "+5",
+    "-5",
+    "1.5",
+    "-.5",
+    "5.",
+  ])("rejects bare numbers without a duration unit: %s", (input) => {
+    expect(() => parseTimeString(input, now)).toThrow(
+      new InputValidationError(
+        `Invalid time string: "${input}". Use relative durations (5m, 1h, 2d), ` +
+          'ISO 8601, epoch ms, or "now".',
+      ),
+    );
+  });
 });
 
 describe("resolveTimeWindow", () => {

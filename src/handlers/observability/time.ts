@@ -1,6 +1,7 @@
 import { InputValidationError } from "../../errors";
 
 const RELATIVE_DURATION_RE = /^(\d+)([smhd])$/;
+const BARE_NUMBER_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/;
 
 const UNIT_TO_MS: Record<string, number> = {
   s: 1_000,
@@ -22,7 +23,7 @@ export function parseTimeString(input: string, now: () => number = Date.now): nu
   }
   if (/^\d{13,}$/.test(trimmed)) return parseInt(trimmed, 10);
 
-  if (!/^\d+$/.test(trimmed)) {
+  if (!BARE_NUMBER_RE.test(trimmed)) {
     const timestamp = Date.parse(trimmed);
     if (!Number.isNaN(timestamp)) return timestamp;
   }
