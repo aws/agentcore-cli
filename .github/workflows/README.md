@@ -5,7 +5,7 @@
 Workflows are organized into two roles:
 
 ```
-Orchestrators (ci.yml, canary.yml, canary-v0.yml, prerelease.yml, release-prepare.yml,
+Orchestrators (ci.yml, audit.yml, canary.yml, canary-v0.yml, prerelease.yml, release-prepare.yml,
                release-main-and-preview.yml, pr-automation.yml, codeql.yml,
                release.yml, slack-issue-notification.yml,
                slack-open-prs-notification.yml,
@@ -30,6 +30,9 @@ ci.yml
   |-- verify.yml     (one job per platform: static checks on Linux, then bundle,
   |                   package, compile, smoke test and unit tests)
   `-- e2e-test.yml   (deploys and invokes real AgentCore resources)
+
+audit.yml (push, PR and daily schedule; runs `bun audit` on its own so a newly
+          published advisory cannot fail unrelated PRs or releases)
 
 canary.yml (scheduled)
   |-- resolves @aws/agentcore@latest and its matching Git tag
