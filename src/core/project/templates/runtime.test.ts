@@ -117,6 +117,22 @@ describe("runtime templates", () => {
     expect(await Bun.file(join(appDir, ".dockerignore")).exists()).toBe(isContainer);
   });
 
+  // AgentCore Runtime forwards only allowlisted request headers, so an A2A runtime must allow the
+  // A2A protocol headers; the other protocols leave the allowlist as the user set it.
+  test.each<[RuntimeTemplateShortcutName, Partial<RuntimeInput>, string[] | undefined]>([
+    ["a2a-python-strands", {}, ["A2A-Version", "A2A-Extensions"]],
+    [
+      "a2a-python-strands",
+      { requestHeaderAllowlist: ["X-Custom-Header"] },
+      ["X-Custom-Header", "A2A-Version", "A2A-Extensions"],
+    ],
+    ["agent-python-strands", {}, undefined],
+    ["mcp-python-fastmcp", { requestHeaderAllowlist: ["X-Custom-Header"] }, ["X-Custom-Header"]],
+  ])("%s writes the request header allowlist %p", async (template, infra, expected) => {
+    const { runtime } = await addTemplate("my_agent", template, { infra });
+    expect(runtime.requestHeaderAllowlist).toEqual(expected);
+  });
+
   // Build starts the agent in a box under opentelemetry-instrument, so a box template keeps OTEL on
   // as every other template does, and writes no instrumentation.
   test.each<RuntimeTemplateShortcutName>([
