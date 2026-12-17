@@ -13,6 +13,11 @@ import { cloudFormationStackReader } from "./stacks";
  */
 export const MAX_TEMPLATE_BODY_BYTES = 51_200;
 
+/** Whether `template` is too big to pass inline, so a migration has to upload it. */
+export function exceedsInlineLimit(template: unknown): boolean {
+  return Buffer.byteLength(JSON.stringify(template), "utf8") > MAX_TEMPLATE_BODY_BYTES;
+}
+
 /** Where a stack refactor or change set reads a template from: inline, or from S3. */
 export type TemplateLocation = { TemplateBody: string } | { TemplateURL: string };
 

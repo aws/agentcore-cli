@@ -23,6 +23,7 @@ import {
   vendedAssets,
 } from "./migrate-test-support";
 import type { WorkspaceSynthesizer } from "./synth";
+import { MAX_TEMPLATE_BODY_BYTES } from "./templateStore";
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(() => Promise.all(cleanups.splice(0).map((cleanup) => cleanup())));
@@ -108,6 +109,49 @@ describe("FsProjectMigrator.plan", () => {
       kind: "removed",
     });
     expect(await readFile(join(root, "agentcore", "agentcore.json"), "utf8")).toBe(before);
+  });
+
+  describe("a template too big to pass inline", () => {
+    const big = (): FakeStack => ({
+      template: {
+        ...templateFixture("pinned.v0"),
+        Metadata: { padding: "x".repeat(MAX_TEMPLATE_BODY_BYTES) },
+      },
+    });
+
+    test("is not ready when the stack's bootstrap bucket can't be found", async () => {
+      const root = await project();
+      const plan = await fakes({ stacks: { [STACK]: big() } }).migrator.plan(root);
+
+      expect(plan.ready).toBe(false);
+      expect(plan.checks).toContainEqual({
+        name: "bootstrap bucket (default)",
+        ok: false,
+        message: expect.stringContaining(STACK),
+      });
+    });
+
+    test("is ready once the bootstrap bucket resolves", async () => {
+      const root = await project();
+      const stacks = {
+        [STACK]: big(),
+        CDKToolkit: { outputs: [{ OutputKey: "BucketName", OutputValue: "assets" }] },
+      };
+      const plan = await fakes({ stacks }).migrator.plan(root);
+
+      expect(plan.checks).toContainEqual({
+        name: "bootstrap bucket (default)",
+        ok: true,
+        message: expect.stringContaining("assets"),
+      });
+      expect(plan.ready).toBe(true);
+    });
+
+    test("isn't looked up for a template that fits inline", async () => {
+      const root = await project();
+      const plan = await fakes().migrator.plan(root);
+      expect(plan.checks.map((check) => check.name)).not.toContain("bootstrap bucket (default)");
+    });
   });
 
   test("plans only the target --target names, and blocks one in another account", async () => {
