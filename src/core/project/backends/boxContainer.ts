@@ -5,6 +5,7 @@ import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import { InvalidEnvironmentError } from "../../../errors/errors";
 import type { Project } from "../../../handlers/project/types";
 import type { ProjectRuntime } from "../../../projectSchemas/runtime";
+import { buildsImage } from "../../../projectSchemas/constants";
 import type { BoxNetwork } from "../boxNetwork";
 import { isFile } from "../runtimeBuild";
 import { runtimeRunsInBox } from "../templates/boxProfile";
@@ -44,7 +45,7 @@ const COPIES_DIST_FOLDER = new RegExp(
 
 /** Whether a container runtime's Dockerfile copies the staged box in. */
 export function imageCopiesBox(projectRoot: string, runtime: ProjectRuntime): boolean {
-  if (runtime.build !== "Container") return false;
+  if (!buildsImage(runtime.build)) return false;
   const dockerfile = dockerfileOf(projectRoot, runtime);
   if (!isFile(dockerfile)) return false;
   const text = readFileSync(dockerfile, "utf8");
@@ -168,7 +169,7 @@ const NAMES_AWS_CLI_URL = /^(?![ \t]*#).*\bAWS_CLI_URL\b/m;
 /** A warning for each box container runtime that reads a key with the AWS CLI that its Dockerfile does not install. */
 export function awsCliWarnings(project: Project, networks: readonly BoxNetwork[]): string[] {
   return project.spec.runtimes.flatMap((runtime) => {
-    if (runtime.build !== "Container" || !runtimeRunsInBox(project.spec, runtime)) return [];
+    if (!buildsImage(runtime.build) || !runtimeRunsInBox(project.spec, runtime)) return [];
     const network = networks.find((candidate) => candidate.runtime === runtime.name);
     const targets = (network?.thirdPartyTelemetry ?? []).filter(
       ({ secret }) => secret !== undefined,
@@ -229,7 +230,7 @@ export async function stageBoxContainers(
   networks: readonly BoxNetwork[],
 ): Promise<string[]> {
   const runtimes = project.spec.runtimes.filter(
-    (runtime) => runtime.build === "Container" && runtimeRunsInBox(project.spec, runtime),
+    (runtime) => buildsImage(runtime.build) && runtimeRunsInBox(project.spec, runtime),
   );
   if (runtimes.length === 0) return [];
   const staged = runtimes.map((runtime) => ({

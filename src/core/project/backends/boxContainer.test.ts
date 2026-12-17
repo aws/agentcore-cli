@@ -15,6 +15,7 @@ import {
   boxProfileForImageArch,
   boxReleaseEnv,
   devBoxImageArch,
+  imageCopiesBox,
   stageBoxContainers,
 } from "./boxContainer";
 import { BOX_RELEASE } from "./boxRelease";
@@ -98,6 +99,24 @@ describe("stageBoxContainers", () => {
         await readFile(join(dist, file), "utf8"),
       );
     }
+  });
+
+  test("stages a ContainerLocal runtime as it stages a Container one", async () => {
+    const container = await project(BOX_DOCKERFILE);
+    const local = await project(BOX_DOCKERFILE);
+    local.spec.runtimes[0]!.build = "ContainerLocal";
+
+    expect(await stageBoxContainers(container, [model([])])).toEqual(["agent"]);
+    expect(await stageBoxContainers(local, [model([])])).toEqual(["agent"]);
+
+    const distOf = (demo: Project) => join(demo.rootPath, "app", "agent", ".box-dist");
+    expect((await readdir(distOf(local))).sort()).toEqual([...STAGED, "resources"].sort());
+    for (const file of STAGED) {
+      expect(await readFile(join(distOf(local), file), "utf8")).toBe(
+        await readFile(join(distOf(container), file), "utf8"),
+      );
+    }
+    expect(imageCopiesBox(local.rootPath, local.spec.runtimes[0]!)).toBe(true);
   });
 
   test("replaces what an earlier build staged", async () => {
