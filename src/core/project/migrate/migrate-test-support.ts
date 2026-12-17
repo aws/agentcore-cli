@@ -654,6 +654,8 @@ export const FAKE_AWS_IDENTITY: {
 
 const MAXPROJ_ARN = "arn:aws:bedrock-agentcore:us-east-1:998846730471";
 const maxprojId = (name: string) => `${name}-Abcde12345`;
+/** Policy engine IDs end in a lowercase suffix: `[A-Za-z][A-Za-z0-9_]*-[a-z0-9_]{10}`. */
+const maxprojEngineId = (name: string) => `${name}-abcde12345`;
 
 /**
  * Every resource in the `top-mcpRuntimeTools.json` fixture (project maxproj) deployed to
@@ -693,8 +695,8 @@ export function maxprojDeployedState(): V0DeployedState {
             onlineEvaluationConfigArn: `${MAXPROJ_ARN}:online-evaluation-config/${maxprojId(`maxproj_${name}`)}`,
           })),
           policyEngines: byName(["pe1"], (name) => ({
-            policyEngineId: maxprojId(`maxproj_${name}`),
-            policyEngineArn: `${MAXPROJ_ARN}:policy-engine/${maxprojId(`maxproj_${name}`)}`,
+            policyEngineId: maxprojEngineId(`maxproj_${name}`),
+            policyEngineArn: `${MAXPROJ_ARN}:policy-engine/${maxprojEngineId(`maxproj_${name}`)}`,
           })),
           configBundles: byName(["cb1"], (name) => ({
             bundleId: maxprojId(`maxproj${name}`),

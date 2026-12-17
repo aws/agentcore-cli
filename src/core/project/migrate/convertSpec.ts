@@ -420,12 +420,21 @@ function isDeployedResource(
 
 const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+/** The 10-character suffix most services append to a resource's name to make its ID. */
+const ID_SUFFIX = "[A-Za-z0-9]{10}";
+/**
+ * Policy engine IDs match `[A-Za-z][A-Za-z0-9_]*-[a-z0-9_]{10}` (GetPolicyEngine's
+ * policyEngineId), so unlike other resources the suffix is lowercase and can contain `_`.
+ */
+const POLICY_ENGINE_ID_SUFFIX = "[a-z0-9_]{10}";
+
 /** A recorded resource ID: the AWS name, a hyphen, and the service's 10-character suffix. */
-function idOf(value: string, caseInsensitive = false): (id: string) => boolean {
-  const pattern = new RegExp(
-    `^${escapeRegExp(value)}-[A-Za-z0-9]{10}$`,
-    caseInsensitive ? "i" : "",
-  );
+function idOf(
+  value: string,
+  caseInsensitive = false,
+  suffix: string = ID_SUFFIX,
+): (id: string) => boolean {
+  const pattern = new RegExp(`^${escapeRegExp(value)}-${suffix}$`, caseInsensitive ? "i" : "");
   return (id) => pattern.test(id);
 }
 
@@ -511,11 +520,13 @@ function pinDeployedNames(
   }
   for (const engine of list("policyEngines")) {
     const engineName = String(engine.name);
+    const engineValue = `${project}_${engineName}`;
     pin(
       "policy-engine",
       engineName,
-      `${project}_${engineName}`,
+      engineValue,
       deployed.policyEngines.get(engineName),
+      idOf(engineValue, false, POLICY_ENGINE_ID_SUFFIX),
     );
     // Cedar policies are named verbatim in v0 and v1, so they keep their names unpinned.
   }
