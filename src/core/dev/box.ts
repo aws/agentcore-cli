@@ -1,6 +1,7 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { copyFile, mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join, posix } from "node:path";
+import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import { InputValidationError, ProjectStateError, ResourceNotFoundError } from "../../errors";
 import type { DevEvent, DevRunner, DevServerInput } from "../../handlers/project/dev/types";
 import { runProcess, streamProcess, type ProcessRunner, type ProcessStreamer } from "../../io";
@@ -36,7 +37,69 @@ type BoxDevRunnerConfig = {
   processEnv?: NodeJS.ProcessEnv;
   /** The platform, whose rules for variable names apply to `processEnv`; tests inject one. */
   platform?: NodeJS.Platform;
+  /**
+   * The host's system library folders the agent gets, from hostLibraryFolders(). Required, so a
+   * caller picks them and a profile does not vary by machine without anyone choosing it.
+   */
+  hostLibraries: readonly string[];
 };
+
+/** The multiarch folders Debian and Ubuntu keep their shared libraries in. */
+const MULTIARCH_LIBRARY_FOLDERS = [
+  "/usr/lib/x86_64-linux-gnu",
+  "/usr/lib/aarch64-linux-gnu",
+] as const;
+
+/** The folder Amazon Linux and Fedora keep their shared libraries in. */
+const LIB64_LIBRARY_FOLDER = "/usr/lib64";
+
+/** Whether `folder` is a directory on this machine by its real path: box refuses a link. */
+function isRealDirectory(folder: string): boolean {
+  try {
+    return statSync(folder).isDirectory() && realpathSync(folder) === folder;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The folders this Linux machine keeps its shared libraries in, which a CodeZip agent reads under
+ * `agentcore dev`: the multiarch folders on Debian and Ubuntu, else /usr/lib64 (Amazon Linux,
+ * Fedora). Not both: Ubuntu also has a /usr/lib64, which holds only the loader, and a grant on it
+ * there stops the agent's start (H0401). None off Linux.
+ */
+export function hostLibraryFolders(
+  platform: NodeJS.Platform = process.platform,
+  isDirectory: (folder: string) => boolean = isRealDirectory,
+): string[] {
+  if (platform !== "linux") return [];
+  const multiarch = MULTIARCH_LIBRARY_FOLDERS.filter(isDirectory);
+  if (multiarch.length > 0) return multiarch;
+  return isDirectory(LIB64_LIBRARY_FOLDER) ? [LIB64_LIBRARY_FOLDER] : [];
+}
+
+/**
+ * `profileText`, a dev-time box profile, with a read grant for the agent on each of `folders`. A
+ * CodeZip agent runs on the host's Python, and a native module of its venv, such as tokenizers
+ * (which LiteLLM imports) or grpc, loads the host's system libraries, such as libstdc++, which box
+ * shows the agent only when the profile grants their folder. Read is enough to load them; box
+ * refuses exec on /usr/lib64 (B0102). A folder the agent already reads is left as it is. The local
+ * and Runtime profiles do not change.
+ */
+export function withHostLibraries(profileText: string, folders: readonly string[]): string {
+  if (folders.length === 0) return profileText;
+  const profile = parseToml(profileText) as Record<string, any>;
+  const agent = (profile.agent ??= {});
+  const filesystem = (agent.filesystem ??= {});
+  const read: unknown[] = Array.isArray(filesystem.read) ? filesystem.read : [];
+  const present = new Set(
+    read.map((grant) => (typeof grant === "string" ? grant : (grant as any)?.path)),
+  );
+  const added = folders.filter((folder) => !present.has(folder));
+  if (added.length === 0) return profileText;
+  filesystem.read = [...read, ...added.map((path) => ({ path, optional: true }))];
+  return stringifyToml(profile);
+}
 
 /**
  * Runs a CodeZip agent with `box run` in the runtime's folder when the project has the agent's
@@ -51,6 +114,7 @@ export class BoxDevRunner implements DevRunner {
   private readonly checkTool: NonNullable<BoxDevRunnerConfig["checkTool"]>;
   private readonly processEnv: NodeJS.ProcessEnv;
   private readonly platform: NodeJS.Platform;
+  private readonly hostLibraries: readonly string[];
 
   constructor(config: BoxDevRunnerConfig) {
     this.fallback = config.fallback;
@@ -59,6 +123,7 @@ export class BoxDevRunner implements DevRunner {
     this.checkTool = config.checkTool ?? requireTool;
     this.processEnv = config.processEnv ?? process.env;
     this.platform = config.platform ?? process.platform;
+    this.hostLibraries = config.hostLibraries;
   }
 
   public async *run(input: DevServerInput): AsyncGenerator<DevEvent, void> {
@@ -130,7 +195,7 @@ export class BoxDevRunner implements DevRunner {
       runProfileFile = await writeBoxDevProfile(
         input.projectRoot,
         input.runtime.name,
-        boxDevTelemetryProfile(profileText, options).text,
+        withHostLibraries(boxDevTelemetryProfile(profileText, options).text, this.hostLibraries),
       );
       const sent =
         sitecustomizeDir === undefined
@@ -144,7 +209,7 @@ export class BoxDevRunner implements DevRunner {
       runProfileFile = await writeBoxDevProfile(
         input.projectRoot,
         input.runtime.name,
-        boxDevNamedProfile(profileText, profile),
+        withHostLibraries(boxDevNamedProfile(profileText, profile), this.hostLibraries),
       );
     }
     const fileEnv = credentialEnvironment(input.env);

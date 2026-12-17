@@ -26,9 +26,10 @@ The `box` tests cover the Strands Box templates, which run their agent in a box.
 invoke each one on AgentCore Runtime, and run `agentcore dev` with one local invoke for each. They
 are optional and need a `box` on your PATH: `create` checks for one for a CodeZip box template, and
 `build` and `deploy` run `box profile show` for every Box template, the container one too. Without
-one, they skip. box ships only arm64 builds, so in CI only the macOS runner (Apple silicon) and the
-Linux arm64 runner (`ubuntu-24.04-arm`) have one: each installs the box that
-`src/core/project/backends/boxRelease.json` pins. `create` also installs the agent's dependencies
+one, they skip. In CI, the macOS runner (Apple silicon), the Linux arm64 runner
+(`ubuntu-24.04-arm`) and the Linux x86-64 runner (`ubuntu-latest`) have one: each installs the box
+build of its machine that `src/core/project/backends/boxRelease.json` pins. The Windows runner has
+none. `create` also installs the agent's dependencies
 and the CDK app's, which `dev` and `deploy` use, so the tests don't pass `--skip-install`.
 
 The tests that deploy use the `@aws/agentcore-cdk` release that `agentcore create` pins in
@@ -38,7 +39,7 @@ log check refuses.
 
 The `dev` tests also need a machine where `box run` can start its sandbox, and for the container
 template a container tool. The container template's `dev` test skips when no `docker`, `podman`
-or `finch` runs from PATH; in CI, the Linux arm64 runner runs it. A tool that
+or `finch` runs from PATH; in CI, the Linux arm64 and Linux x86-64 runners run it. A tool that
 is installed but stopped, such as Docker Desktop, still counts, so that test then fails. Box
 listens on the protocol's fixed port (8080, 8000 or 9000), so the `dev` tests run one at a time
 and need those ports free:
@@ -56,7 +57,7 @@ The `box-egress` tests check that box lets the agent reach the host its profile 
 on AgentCore Runtime, where the allowed host's calls go through the runtime's Box gateway. They
 reach public hosts, so the network can make them fail: the dev test retries twice, and the deployed
 one retries only its invoke. `--tagsFilter='box'` leaves them out. A full run includes them; in CI
-they run on the macOS and Linux arm64 runners:
+they run on the macOS, Linux arm64 and Linux x86-64 runners:
 
 ```sh
 bun run test:e2e -- --tagsFilter='box-egress'
