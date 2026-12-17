@@ -1,4 +1,4 @@
-import { isReservedProjectName } from "./constants";
+import { buildsImage, isReservedProjectName } from "./constants";
 import {
   BOX_PLATFORM_VERSION,
   PRIVATE_VPC_LIMIT,
@@ -70,10 +70,9 @@ function boxFolderOf(runtime: {
   readonly codeLocation: string;
   readonly buildContextPath?: string;
 }): string {
-  const folder =
-    runtime.build === "Container"
-      ? (runtime.buildContextPath ?? runtime.codeLocation)
-      : runtime.codeLocation;
+  const folder = buildsImage(runtime.build)
+    ? (runtime.buildContextPath ?? runtime.codeLocation)
+    : runtime.codeLocation;
   const parts: string[] = [];
   for (const part of folder.replace(/\\/g, "/").split("/")) {
     if (part === "" || part === ".") continue;
