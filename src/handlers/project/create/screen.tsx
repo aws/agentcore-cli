@@ -16,6 +16,7 @@ import {
   EMPTY_TEMPLATE_NAME,
   PROJECT_TEMPLATE_NAMES,
   RUNTIME_TEMPLATE_SHORTCUTS,
+  defaultTemplateBuild,
   isBoxTemplate,
   resolveRuntimeTemplateShortcut,
   type TemplateName,
@@ -169,6 +170,7 @@ export function buildCreateInput(
   if (values.template === EMPTY_TEMPLATE_NAME) {
     return { name: values.name, skipInstall: false, skipGit: false, ...containment };
   }
+  const build = defaultTemplateBuild(values.template, values.containment);
   const model = templateTakesModelProvider(values.template)
     ? toRuntimeModelOverrides(values.runtimeModel)
     : undefined;
@@ -179,6 +181,7 @@ export function buildCreateInput(
     ...containment,
     scaffoldRuntimeInput: resolveRuntimeTemplateShortcut(values.template, {
       runtimeName: DEFAULT_CREATE_RUNTIME_NAME,
+      ...(build !== undefined && { build }),
       ...(model && {
         modelProvider: model.modelProvider,
         modelId: model.modelId,
@@ -208,6 +211,9 @@ function summaryOf(values: CreateProjectFormValues): Record<string, string> {
     ...(templateTakesModelProvider(values.template) && runtimeModelSummary(values.runtimeModel)),
     ...(isBoxTemplate(values.template) && {
       containment: values.containment === "private-vpc" ? "private VPC" : "contained",
+    }),
+    ...(defaultTemplateBuild(values.template, values.containment) === "ContainerLocal" && {
+      build: "local container build (ContainerLocal)",
     }),
     directory: `./${values.name}`,
   };

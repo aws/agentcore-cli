@@ -13,7 +13,12 @@ import { InputValidationError } from "../../errors";
 import type { AgentCoreGatewayTarget } from "../../projectSchemas/gateway";
 import { DEFAULT_MODEL_IDS } from "../../projectSchemas/runtime";
 import { TEMPLATE_TAG_KEY } from "../../projectSchemas/tags";
-import { ScaffoldRuntimeInputSchema, type ModelProvider, type ScaffoldRuntimeInput } from "./types";
+import {
+  ScaffoldRuntimeInputSchema,
+  type ContainmentLevel,
+  type ModelProvider,
+  type ScaffoldRuntimeInput,
+} from "./types";
 import type { RuntimeTemplateProfile } from "./templateProfile";
 import { BMA_TEMPLATE_NAME, BMA_TEMPLATE_PROFILE } from "./bma";
 
@@ -373,15 +378,23 @@ export function formatTemplateParameterHelp(options?: { includeEmpty?: boolean }
 export const CONTAINER_TEMPLATE_BUILDS = ["Container", "ContainerLocal"] as const;
 export type ContainerTemplateBuild = (typeof CONTAINER_TEMPLATE_BUILDS)[number];
 
-/**
- * Whether `create --build-config` applies to a template: one that builds a container image and is
- * not a box template. A box container template's box setup (its profile, gateway, and staged box
- * release) is built only for a CodeBuild container, so it keeps its Container build.
- */
+/** Whether a template builds a container image, the only case where `create --build-config` applies. */
 export const isContainerTemplate = (template: TemplateName): boolean =>
-  template !== EMPTY_TEMPLATE_NAME &&
-  RUNTIME_TEMPLATE_SHORTCUTS[template].build === "Container" &&
-  !RUNTIME_TEMPLATE_SHORTCUTS[template].box;
+  template !== EMPTY_TEMPLATE_NAME && RUNTIME_TEMPLATE_SHORTCUTS[template].build === "Container";
+
+/**
+ * The build a container template gets when `--build-config` does not choose one: a private-VPC
+ * project builds its image locally (ContainerLocal), so the build does not depend on CodeBuild.
+ * Every other template keeps its own build.
+ */
+export function defaultTemplateBuild(
+  template: TemplateName,
+  containment: ContainmentLevel | undefined,
+): ContainerTemplateBuild | undefined {
+  return containment === "private-vpc" && isContainerTemplate(template)
+    ? "ContainerLocal"
+    : undefined;
+}
 
 /** The error for `--build-config` on a template that does not build a container image. */
 export function buildConfigNeedsContainerTemplateMessage(): string {
