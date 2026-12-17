@@ -20,6 +20,7 @@ import {
   PROJECT_TEMPLATE_NAMES,
   RUNTIME_TEMPLATE_SHORTCUT_NAMES,
   buildConfigNeedsContainerTemplateMessage,
+  defaultTemplateBuild,
   formatTemplateParameterHelp,
   isBoxTemplate,
   isContainerTemplate,
@@ -150,7 +151,9 @@ export const createCreateProjectHandler = (config: CreateProjectHandlerConfig) =
       if (flags["build-config"] !== undefined && !isContainerTemplate(template)) {
         throw new InputValidationError(buildConfigNeedsContainerTemplateMessage());
       }
-      const build = parseBuildConfig(flags["build-config"], CreateTemplateBuildConfigSchema)?.build;
+      const build =
+        parseBuildConfig(flags["build-config"], CreateTemplateBuildConfigSchema)?.build ??
+        defaultTemplateBuild(template, flags["containment"]);
       if (!flags["skip-install"]) {
         assertProjectPathFits(name, ctx.require(PlatformKey), {
           alternative: "pass --skip-install and install the CDK dependencies yourself",

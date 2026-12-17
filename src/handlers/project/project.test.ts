@@ -259,6 +259,7 @@ describe("project create", () => {
   test.each([
     ["agent-python-strands-container", "ContainerLocal"],
     ["environment-python-bma", "ContainerLocal"],
+    ["agent-python-strands-box-container", "ContainerLocal"],
     ["agent-python-strands-container", "Container"],
   ])(
     "create --template %s --build-config build %s scaffolds a runtime with that build",
@@ -311,9 +312,15 @@ describe("project create", () => {
     },
   );
 
-  test.each(["agent-python-strands-container", "environment-python-bma"])(
-    "create --template %s with ContainerLocal differs from Container only in build",
-    async (template) => {
+  test.each([
+    ["agent-python-strands-container", []],
+    ["environment-python-bma", []],
+    // The box setup (box version, Box gateway, profile, containment) is the same for both builds.
+    ["agent-python-strands-box-container", []],
+    ["agent-python-strands-box-container", ["--containment", "private-vpc"]],
+  ])(
+    "create --template %s %j with ContainerLocal differs from Container only in build",
+    async (template, extraFlags) => {
       const { path: directory, cleanup } = await inTempDirectory();
       cleanups.push(cleanup);
       const specs: Record<string, unknown>[] = [];
@@ -327,6 +334,7 @@ describe("project create", () => {
           template,
           "--build-config",
           JSON.stringify({ build }),
+          ...extraFlags,
           "--skip-install",
           "--skip-git",
         ]);
@@ -338,6 +346,35 @@ describe("project create", () => {
       expect(JSON.stringify(specs[1]).replaceAll("ContainerLocalApp", "ContainerApp")).toBe(
         JSON.stringify(specs[0]),
       );
+    },
+  );
+
+  test.each([
+    // A private-VPC project builds its image locally by default.
+    [[], "ContainerLocal"],
+    // An explicit --build-config wins over the private-VPC default.
+    [["--build-config", '{"build":"Container"}'], "Container"],
+  ])(
+    "create --template agent-python-strands-box-container --containment private-vpc %j builds %s",
+    async (extraFlags, build) => {
+      const { path: directory, cleanup } = await inTempDirectory();
+      cleanups.push(cleanup);
+      await run([
+        "create",
+        "--name",
+        "VpcApp",
+        "--template",
+        "agent-python-strands-box-container",
+        "--containment",
+        "private-vpc",
+        ...extraFlags,
+        "--skip-install",
+        "--skip-git",
+      ]);
+      const spec = await Bun.file(join(directory, "VpcApp", "agentcore", "agentcore.json")).json();
+      expect(spec.runtimes[0].build).toBe(build);
+      expect(spec.projectType).toBe("box");
+      expect(spec.runtimes[0].containment).toBe("PRIVATE_VPC");
     },
   );
 
@@ -363,7 +400,7 @@ describe("project create", () => {
   test.each([
     "agent-python-strands",
     "agent-typescript-strands",
-    "agent-python-strands-box-container",
+    "agent-python-strands-box",
     "empty",
   ])("create --template %s --build-config is refused and writes nothing", async (template) => {
     const { path: directory, cleanup } = await inTempDirectory();
@@ -382,7 +419,7 @@ describe("project create", () => {
       ]),
     ).rejects.toThrow(
       "--build-config needs a container template: agent-python-strands-container, " +
-        "environment-python-bma.",
+        "agent-python-strands-box-container, environment-python-bma.",
     );
     expect(existsSync(join(directory, "LocalApp"))).toBe(false);
   });
