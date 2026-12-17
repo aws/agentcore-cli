@@ -8,7 +8,7 @@ Workflows are organized into two roles:
 Orchestrators (ci.yml, canary.yml, canary-v0.yml, prerelease.yml, release-prepare.yml,
                release-main-and-preview.yml, pr-automation.yml, codeql.yml,
                release.yml, slack-issue-notification.yml,
-               slack-open-prs-notification.yml,
+               slack-open-prs-notification.yml, skill-drift.yml,
                workflow-metrics.yml)
 Jobs          (verify.yml, e2e-test.yml)
 ```
@@ -39,6 +39,10 @@ canary.yml (scheduled)
 canary-v0.yml (scheduled)
   |-- runs legacy v0 smoke test
   `-- emit-canary-heartbeat.sh
+
+skill-drift.yml (push to v1.x, daily, dispatch)
+  `-- scripts/check-skill-drift.ts (fails when a command or option quoted in the
+      aws/agent-toolkit-for-aws skills no longer exists in this CLI)
 
 release-prepare.yml (version bump, vended CDK pin, release PR)
 
