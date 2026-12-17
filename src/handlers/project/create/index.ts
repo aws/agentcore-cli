@@ -8,14 +8,22 @@ import {
   type Middleware,
 } from "../../../router";
 import { assertProjectPathFits } from "./pathLimit";
+import {
+  CreateTemplateBuildConfigSchema,
+  createTemplateBuildConfigFlag,
+  parseBuildConfig,
+} from "../add/buildConfig";
 import { type AppIO } from "../../../io";
 import { runWithProgress } from "../../../tui/progress";
 import {
   EMPTY_TEMPLATE_NAME,
   PROJECT_TEMPLATE_NAMES,
   RUNTIME_TEMPLATE_SHORTCUT_NAMES,
+  buildConfigNeedsContainerTemplateMessage,
+  defaultTemplateBuild,
   formatTemplateParameterHelp,
   isBoxTemplate,
+  isContainerTemplate,
   resolveRuntimeTemplateShortcut,
 } from "../shortcuts";
 import {
@@ -128,6 +136,7 @@ export const createCreateProjectHandler = (config: CreateProjectHandlerConfig) =
         "the containment level of the agent: contained (in Box, egress only through its Box gateway) or private-vpc (also a private VPC with no internet path)",
         z.enum(CONTAINMENT_LEVELS).default("contained"),
       ),
+      createTemplateBuildConfigFlag(),
       flag(
         "skip-install",
         "skip installing dependencies (npm install, uv sync)",
@@ -139,6 +148,12 @@ export const createCreateProjectHandler = (config: CreateProjectHandlerConfig) =
       const name = flags["name"];
       const template = flags["template"];
       ctx.value(CommandRunMetricEventKey)?.setAttributes({ project_template: template });
+      if (flags["build-config"] !== undefined && !isContainerTemplate(template)) {
+        throw new InputValidationError(buildConfigNeedsContainerTemplateMessage());
+      }
+      const build =
+        parseBuildConfig(flags["build-config"], CreateTemplateBuildConfigSchema)?.build ??
+        defaultTemplateBuild(template, flags["containment"]);
       if (!flags["skip-install"]) {
         assertProjectPathFits(name, ctx.require(PlatformKey), {
           alternative: "pass --skip-install and install the CDK dependencies yourself",
@@ -161,6 +176,7 @@ export const createCreateProjectHandler = (config: CreateProjectHandlerConfig) =
               ...base,
               scaffoldRuntimeInput: resolveRuntimeTemplateShortcut(template, {
                 runtimeName: DEFAULT_CREATE_RUNTIME_NAME,
+                ...(build !== undefined && { build }),
               }),
             };
 

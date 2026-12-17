@@ -4,6 +4,7 @@ import { partition } from "@aws-sdk/util-endpoints";
 import semver from "semver";
 import { callsBedrockModel } from "../../../handlers/project/shortcuts";
 import type { ScaffoldRuntimeInput } from "../../../handlers/project/types";
+import { buildsImage } from "../../../projectSchemas/constants";
 import { credentialEnvVarName } from "../../../projectSchemas/credential";
 import { memoryEnvVarName } from "../../../projectSchemas/memory";
 import { isBoxProject, type ProjectSpec } from "../../../projectSchemas/project";
@@ -301,11 +302,14 @@ export function boxStartFolder(runtime: {
   return runtime.codeLocation.replace(/^\.\/+/, "").replace(/\/+$/, "");
 }
 
-/** The Strands box container template, whose image starts `box run` in /app. */
+/**
+ * The Strands box container template, whose image starts `box run` in /app, built by CodeBuild or
+ * by a local container tool.
+ */
 export function isBoxedContainer(runtime: ScaffoldRuntimeInput): boolean {
   return (
     runtime.boxTemplate === true &&
-    runtime.build === "Container" &&
+    buildsImage(runtime.build) &&
     runtime.language === "Python" &&
     runtime.framework === "strands"
   );

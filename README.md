@@ -249,7 +249,9 @@ How each command uses it:
   (`.box-dist/`, or `.box-dev/` under `dev`), and the Dockerfile downloads that release with `curl`,
   checks its SHA-256 and unpacks it into `/opt/box`. The CLI downloads nothing for a container, so
   the build machine, or AWS CodeBuild on `deploy`, needs network to github.com. `agentcore dev`
-  builds the image on your machine and `agentcore deploy` builds it in AWS CodeBuild.
+  builds the image on your machine, and `agentcore deploy` builds it in AWS CodeBuild, or on your
+  machine for a `"build": "ContainerLocal"` runtime (`--build-config '{"build":"ContainerLocal"}'`
+  on `agentcore create`).
 - A CodeZip agent under `agentcore dev` runs in the `box` on your PATH, which you install from
   the release: download the build for your machine, unpack it into a folder, and add that folder
   to your PATH. `agentcore create --template agent-python-strands-box` and `agentcore dev` stop
@@ -303,7 +305,10 @@ and deploy now render profiles that those files cannot start. Create the project
 ### Containment
 
 `agentcore create --containment private-vpc` with a box template also runs the runtime in its own
-private VPC with no internet path. It writes `"containment": "PRIVATE_VPC"` on the runtime.
+private VPC with no internet path. It writes `"containment": "PRIVATE_VPC"` on the runtime. With
+the container template, the image is then built on your machine by default
+(`"build": "ContainerLocal"`); pass `--build-config '{"build":"Container"}'` to build it in
+CodeBuild instead.
 
 ### Troubleshooting
 
