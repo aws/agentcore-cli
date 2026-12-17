@@ -100,7 +100,8 @@ async function scene(
       if (!boxOnPath) throw new MissingToolError(tool, installHint);
     },
     ...(options.processEnv && { processEnv: options.processEnv }),
-    // The host's own library folders only when a test names some, so a profile does not vary by machine.
+    // The host's own library folders only when a test names some, so a profile does not vary by
+    // machine.
     hostLibraries: options.hostLibraries ?? [],
   });
   return { projectRoot, calls, fallbackRuns, runner, checked, sitecustomizeDir, found };

@@ -194,8 +194,8 @@ export function awsCliWarnings(project: Project, networks: readonly BoxNetwork[]
 
 /**
  * Writes `<context>/<folder>` for a box image: `profileText`, the profile the image runs, each
- * policy file of `policies` at its path from the agent's local box folder, and the box release the Dockerfile downloads,
- * built for `arch`. The folder is rewritten each time.
+ * policy file of `policies` at its path from the agent's local box folder, and the box release the
+ * Dockerfile downloads, built for `arch`. The folder is rewritten each time.
  */
 export async function stageBoxImage(
   context: string,

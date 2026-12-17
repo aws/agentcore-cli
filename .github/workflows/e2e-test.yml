@@ -137,8 +137,8 @@ jobs:
           aws-region: ${{ inputs.region || vars.E2E_REGION || 'us-east-1' }}
           role-duration-seconds: 7200
           unset-current-credentials: true
-      # box has builds for macOS arm64, Linux arm64 and Linux x86-64, so every runner but Windows runs
-      # the Box tests. They skip on a runner with no box on PATH.
+      # box has builds for macOS arm64, Linux arm64 and Linux x86-64, so every runner but Windows
+      # runs the Box tests. They skip on a runner with no box on PATH.
       - name: Install box
         if: matrix.name == 'macOS' || matrix.name == 'Linux-arm64' || matrix.name == 'Linux'
         env:

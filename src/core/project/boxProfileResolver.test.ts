@@ -628,6 +628,7 @@ describe("the box on PATH", () => {
         runProcess: () => Promise.reject(new Error("no opentelemetry in the venv")),
         checkTool: () => Promise.resolve(),
         processEnv: env,
+        hostLibraries: [],
       });
       for await (const _ of runner.run({
         runtime: {
