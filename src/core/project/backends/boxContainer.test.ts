@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync, utimesSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -129,6 +129,22 @@ describe("stageBoxContainers", () => {
     await stageBoxContainers(demo, [model([])]);
 
     expect((await readdir(dist)).sort()).toEqual([...STAGED, "resources"].sort());
+  });
+
+  test("rewrites no file on a second build when nothing changed", async () => {
+    const demo = await project(TEMPLATE_DOCKERFILE);
+    await mkdir(join(demo.rootPath, ".box", "agent", "local"), { recursive: true });
+    await writeFile(join(demo.rootPath, ".box", "agent", "local", "policy.dw"), "// rules\n");
+    await stageBoxContainers(demo, [model(["policy.dw"])]);
+    const dist = join(demo.rootPath, "app", "agent", ".box-dist");
+    const old = new Date("2001-01-01T00:00:00Z");
+    const files = [...STAGED, "policy.dw"].map((file) => join(dist, file));
+    files.push(join(demo.rootPath, ".box", "agent", "aws", "profile.toml"));
+    for (const file of files) utimesSync(file, old, old);
+
+    await stageBoxContainers(demo, [model(["policy.dw"])]);
+
+    for (const file of files) expect(statSync(file).mtimeMs).toBe(old.getTime());
   });
 
   test("stages nothing for a user's image that copies .box-dist/ but has no box.version", async () => {

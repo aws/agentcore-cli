@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
-import { existsSync } from "node:fs";
+import { existsSync, statSync, utimesSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -163,6 +163,44 @@ describe("stageBoxCodeZip", () => {
 
     expect(await Bun.file(join(dist, "ffi", "stale.so")).exists()).toBe(false);
     expect(await Bun.file(join(dist, "box")).exists()).toBe(true);
+  });
+
+  test("rewrites no file on a second stage when nothing changed", async () => {
+    const build = await linuxBuild();
+    const demo = await project("start.py");
+    await mkdir(join(demo.rootPath, ".box", "agent", "local"), { recursive: true });
+    await writeFile(join(demo.rootPath, ".box", "agent", "local", "policy.dw"), "permit\n");
+    await stageBoxCodeZip(demo, [model(["policy.dw"])], async () => build);
+    const old = new Date("2001-01-01T00:00:00Z");
+    const files = [
+      join(demo.rootPath, "app", "agent", ".box-dist", "box"),
+      join(demo.rootPath, "app", "agent", ".box-dist", "profile.toml"),
+      join(demo.rootPath, "app", "agent", ".box-dist", "policy.dw"),
+      join(demo.rootPath, "app", "agent", ".box-dist", AGENTCORE_PACK_PATH),
+      join(demo.rootPath, ".box", "agent", "aws", "profile.toml"),
+    ];
+    for (const file of files) utimesSync(file, old, old);
+
+    await stageBoxCodeZip(demo, [model(["policy.dw"])], async () => build);
+
+    for (const file of files) expect(statSync(file).mtimeMs).toBe(old.getTime());
+  });
+
+  test("restages the files whose source changed, and keeps the others", async () => {
+    const build = await linuxBuild();
+    const demo = await project("start.py");
+    await mkdir(join(demo.rootPath, ".box", "agent", "local"), { recursive: true });
+    await writeFile(join(demo.rootPath, ".box", "agent", "local", "policy.dw"), "permit\n");
+    await stageBoxCodeZip(demo, [model(["policy.dw"])], async () => build);
+    const dist = join(demo.rootPath, "app", "agent", ".box-dist");
+    const old = new Date("2001-01-01T00:00:00Z");
+    for (const file of ["box", "policy.dw"]) utimesSync(join(dist, file), old, old);
+    await writeFile(join(demo.rootPath, ".box", "agent", "local", "policy.dw"), "permit2\n");
+
+    await stageBoxCodeZip(demo, [model(["policy.dw"])], async () => build);
+
+    expect(await readFile(join(dist, "policy.dw"), "utf8")).toBe("permit2\n");
+    expect(statSync(join(dist, "box")).mtimeMs).toBe(old.getTime());
   });
 
   test("asks for no box build for a runtime that does not start box", async () => {
