@@ -24,6 +24,7 @@
  * It moves no path: the paths rule runs after it and moves each path of the user.
  */
 import { posix } from "node:path";
+import { partition } from "@aws-sdk/util-endpoints";
 import { BOX_EGRESS_TARGET_PREFIX, agentCoreDataPlaneHost } from "../../boxNetwork/egress";
 import { BOX_MEMORY_ROUTE_NAME, hasProjectMemory } from "../../boxMemory";
 import { parseDestination } from "../../boxNetwork/egress";
@@ -137,6 +138,28 @@ export function runtimeTracesTarget(boxVersion?: string): TomlTable {
   };
 }
 
+export function runtimeMetricsTarget(region: string): TomlTable {
+  return {
+    kind: "otlp",
+    destination: `https://monitoring.${RUNTIME_INPUTS.awsRegion}.${partition(region).dnsSuffix}`,
+    accepts: ["metrics"],
+    include: ["metrics"],
+    secret: { ref: RUNTIME_AWS_SIGNER },
+  };
+}
+
+const CLOUDWATCH_METRICS_DESTINATION =
+  /^https:\/\/monitoring\.(?:\$\{\{[^}]*\}\}|[a-z0-9-]+)\.(?:amazonaws\.com(?:\.cn)?|amazonaws\.eu|api\.aws|c2s\.ic\.gov|sc2s\.sgov\.gov|cloud\.adc-e\.uk|csp\.hci\.ic\.gov)(?::443)?(?:\/|$)/i;
+
+function sendsToCloudWatchMetrics(entry: unknown): boolean {
+  return (
+    isTable(entry) &&
+    entry.kind === "otlp" &&
+    typeof entry.destination === "string" &&
+    CLOUDWATCH_METRICS_DESTINATION.test(entry.destination.trim())
+  );
+}
+
 /** The program that starts a Python command with the OpenTelemetry instrumentation. */
 const OTEL_INSTRUMENT = "opentelemetry-instrument";
 
@@ -163,14 +186,23 @@ function runtimeRegionEnv(bedrock: boolean): Record<string, string> {
  * The notice that `agentcore create` and `agentcore add runtime` give for a box runtime: what the
  * default log target sends, where, what it costs, and how to turn it off.
  */
-export function defaultLogTargetNotice(runtimeName: string, profileFile: string): string {
+export function defaultLogTargetNotice(
+  runtimeName: string,
+  profileFile: string,
+  otel = false,
+): string {
   return (
     `runtime "${runtimeName}": when ${profileFile} has no cloudwatch_logs target, box on ` +
     "AgentCore Runtime sends its deny, permit, and trace records to the log group of the " +
     "runtime, /aws/bedrock-agentcore/runtimes/<runtime ID>-DEFAULT, log stream otel-rt-logs. The " +
     "Runtime makes that log group, so its retention applies, and the log group stays after the " +
     "runtime is removed. CloudWatch Logs charges for the records. To send none, set " +
-    `${OBSERVABILITY_OFF_ENV} to "true" in the envVars of the runtime in agentcore.json.`
+    `${OBSERVABILITY_OFF_ENV} to "true" in the envVars of the runtime in agentcore.json.` +
+    (otel
+      ? " With instrumentation.enableOtel on, box also sends the agent's metrics to CloudWatch " +
+        "metrics in the region of the runtime, and CloudWatch charges for them. To send no " +
+        "metrics, set instrumentation.enableOtel to false."
+      : "")
   );
 }
 
@@ -214,6 +246,12 @@ export function runtimeProfileHeader(
         `. Add a cloudwatch_traces target to ${context.profileFile} to use ` +
         "another, or set instrumentation.enableOtel to false in agentcore.json to send none.",
     ),
+    ...defaultMetricsTargets(profile, context.region).map(
+      (name) =>
+        `[telemetry.${name}] is the default CloudWatch metrics target: the agent's own metrics, ` +
+        "over OTLP, to the CloudWatch metrics endpoint of the Runtime's region. CloudWatch " +
+        "charges for them. Set instrumentation.enableOtel to false in agentcore.json to send none.",
+    ),
   ];
 }
 
@@ -241,6 +279,25 @@ export function defaultTracesTelemetry(
     kind: "cloudwatch_traces",
     region,
     include: [...DEFAULT_TRACES_TARGET.include],
+  }));
+}
+
+function defaultMetricsTargets(profile: Readonly<TomlTable>, region: string): string[] {
+  const form = runtimeMetricsTarget(region);
+  return Object.entries(tableOf(profile.telemetry))
+    .filter(([, target]) => sameValue(target, form))
+    .map(([name]) => name);
+}
+
+export function defaultMetricsTelemetry(
+  profile: Readonly<TomlTable>,
+  region: string,
+): CloudWatchTelemetry[] {
+  return defaultMetricsTargets(profile, region).map((name) => ({
+    name,
+    kind: "cloudwatch_metrics",
+    region,
+    include: ["metrics"],
   }));
 }
 
@@ -807,7 +864,7 @@ function onAllAddresses(entry: unknown): unknown {
  * stays as it is. With no `cloudwatch_logs` target, {@link DEFAULT_TELEMETRY_TARGET} comes next, as
  * `agentcore`, or as `agentcore_default` when a target has that name, unless the envVars of the
  * runtime turn observability off ({@link OBSERVABILITY_OFF_ENV}). With OTEL on and no
- * `cloudwatch_traces` target, {@link DEFAULT_TRACES_TARGET} comes last, as `agentcore_traces`, or
+ * `cloudwatch_traces` target, {@link DEFAULT_TRACES_TARGET} comes next, as `agentcore_traces`, or
  * as `agentcore_traces_default` when a target has that name ({@link otelOn}).
  */
 function runtimeTelemetry(
@@ -882,6 +939,25 @@ function runtimeTelemetry(
       ? "agentcore_traces_default"
       : "agentcore_traces";
     result[name] = runtimeTracesTarget(context.boxVersion);
+  }
+  if (otelOn(context.runtime)) {
+    const own = Object.entries(result).filter(([, entry]) => sendsToCloudWatchMetrics(entry));
+    if (!own.some(([, entry]) => isTable(entry) && entry.secret !== undefined)) {
+      const name = Object.hasOwn(result, "agentcore_metrics")
+        ? "agentcore_metrics_default"
+        : "agentcore_metrics";
+      result[name] = runtimeMetricsTarget(context.region);
+      for (const [unsigned] of own) {
+        warnings.push(
+          `${context.placeOf(["telemetry", unsigned])}: [telemetry.${unsigned}] sends to the ` +
+            "CloudWatch metrics endpoint with no secret. CloudWatch refuses a send with no " +
+            `signature and no key, so no metric of this target gets there. Build adds ` +
+            `[telemetry.${name}] too, which box signs with the execution role. To use your ` +
+            "target, give it an env:// or secret:// key that CloudWatch accepts as a bearer " +
+            "token, or remove the target.",
+        );
+      }
+    }
   }
   return result;
 }

@@ -35,6 +35,9 @@ type CloudWatchTarget = {
       /** Spans, to X-Ray's OTLP endpoint. */
       readonly kind: "cloudwatch_traces";
     }
+  | {
+      readonly kind: "cloudwatch_metrics";
+    }
 );
 
 /** The longest log group or log stream name CloudWatch Logs accepts, as Box checks it. */
