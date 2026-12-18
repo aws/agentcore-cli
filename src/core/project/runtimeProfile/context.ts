@@ -69,6 +69,7 @@ export function runtimeTemplate(
   projectName: string,
   runtime: ProjectRuntime,
   region: string,
+  codeZipIngressPort?: number,
 ): { local: TomlTable; runtime: TomlTable } {
   const input = {
     runtimeName: runtime.name,
@@ -82,7 +83,9 @@ export function runtimeTemplate(
   } as ScaffoldRuntimeInput;
   const agent = runtimeAgentTemplate(input);
   return {
-    local: parseToml(renderBoxProfile(projectName, input, region) ?? "") as TomlTable,
+    local: parseToml(
+      renderBoxProfile(projectName, input, region, codeZipIngressPort) ?? "",
+    ) as TomlTable,
     runtime: agent ? { agent } : {},
   };
 }
@@ -125,13 +128,14 @@ export function runtimeProfileContext(
   input: Omit<RuntimeProfileContext, "paths" | "template" | "placeOf"> & {
     /** Where the local profile sets each key: {@link profileKeyPlaces}. */
     readonly places: ReadonlyMap<string, string>;
+    readonly codeZipIngressPort?: number;
   },
 ): RuntimeProfileContext {
-  const { places, ...rest } = input;
+  const { places, codeZipIngressPort, ...rest } = input;
   return {
     ...rest,
     paths: runtimePaths(input.runtime),
-    template: runtimeTemplate(input.spec.name, input.runtime, input.region),
+    template: runtimeTemplate(input.spec.name, input.runtime, input.region, codeZipIngressPort),
     placeOf: (key) => {
       for (let depth = key.length; depth > 0; depth--) {
         const place = places.get(key.slice(0, depth).join("."));

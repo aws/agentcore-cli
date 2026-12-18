@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -85,8 +85,10 @@ import {
   boxLocalMetadataPolicyPath,
   boxLocalProfileFile,
   boxLocalProfilePath,
+  boxProfilePorts,
   boxProfileWarnings,
   boxUvSyncEnv,
+  freeBoxIngressPort,
   hasBoxProfile,
   observabilityOff,
   renderAwsMetadataPolicy,
@@ -2476,7 +2478,14 @@ export class FsProjectManager implements ProjectManager {
     );
     const boxFolder = join(projectRoot, ...boxAgentDir(name).split("/"));
     if (!existsSync(boxFolder)) scaffoldedPaths.push(boxFolder);
-    yield* this.writeBoxProfile(projectRoot, projectSpec.name, boxInput, region);
+    const taken = takenBoxPorts(projectRoot, projectSpec, name);
+    yield* this.writeBoxProfile(
+      projectRoot,
+      projectSpec.name,
+      boxInput,
+      region,
+      freeBoxIngressPort(boxInput.protocol, taken),
+    );
   }
 
   /**
@@ -2511,8 +2520,9 @@ export class FsProjectManager implements ProjectManager {
     projectName: string,
     runtime: ScaffoldRuntimeInput,
     region: string,
+    codeZipIngressPort?: number,
   ): AsyncGenerator<ProjectEvent, void> {
-    const text = renderBoxProfile(projectName, runtime, region);
+    const text = renderBoxProfile(projectName, runtime, region, codeZipIngressPort);
     if (text === undefined) return;
     const path = boxLocalProfilePath(projectRoot, runtime.runtimeName);
     if (existsSync(path)) {
@@ -2739,6 +2749,25 @@ async function readStrandsVersion(agentDir: string): Promise<string> {
 /** The port of the first `[[agent.ingress]] listen` in the box profile `text`, if it names one. */
 function ingressPort(text: string): string | undefined {
   return /^\s*listen\s*=\s*"[^"]*:(\d+)"/m.exec(text)?.[1];
+}
+
+function takenBoxPorts(
+  projectRoot: string,
+  spec: z.infer<typeof ProjectSpecSchema>,
+  except: string,
+): Set<number> {
+  const taken = new Set<number>();
+  for (const other of spec.runtimes) {
+    if (other.name === except || other.build !== "CodeZip") continue;
+    if (!runsInBox(isBoxProject(spec), other)) continue;
+    const path = boxLocalProfilePath(projectRoot, other.name);
+    if (!existsSync(path)) continue;
+    const ports = boxProfilePorts(readFileSync(path, "utf8"));
+    if (ports === undefined) continue;
+    taken.add(ports.ingress);
+    if (ports.workload !== undefined) taken.add(ports.workload);
+  }
+  return taken;
 }
 
 /**

@@ -33,6 +33,7 @@ import {
   BOX_BEDROCK_PACK,
   BOX_BEDROCK_RUNTIME_SIGN_IN,
   boxIngressPort,
+  boxProfilePorts,
   boxWorkloadPort,
   OBSERVABILITY_OFF_ENV,
   observabilityOff,
@@ -766,12 +767,13 @@ function runtimeIngress(
   const protocol = context.runtime.protocol ?? "HTTP";
   const port = boxIngressPort(protocol);
   const listen = `0.0.0.0:${port}`;
+  const template = boxProfilePorts(context.template.local);
   const result = entries.map((entry: unknown, index) => {
     if (index > 0 || !isTable(entry)) return onAllAddresses(entry);
     const workload = agentKeepsTemplatePort ? boxWorkloadPort(protocol) : entry.workload_port;
     const localPort =
       typeof entry.listen === "string" ? /:(\d+)$/.exec(entry.listen)?.[1] : undefined;
-    if (localPort !== undefined && Number(localPort) !== port) {
+    if (localPort !== undefined && Number(localPort) !== (template?.ingress ?? port)) {
       warnings.push(
         `[[agent.ingress]] listen is ${JSON.stringify(entry.listen)} in ${context.profileFile}. ` +
           `AgentCore Runtime sends the ${protocol} requests only to port ${port}, so the Runtime ` +
@@ -779,7 +781,11 @@ function runtimeIngress(
       );
     }
     // A workload_port that the local profile does not set is no change of the user's.
-    if (entry.workload_port !== undefined && workload !== entry.workload_port) {
+    if (
+      entry.workload_port !== undefined &&
+      workload !== entry.workload_port &&
+      entry.workload_port !== template?.workload
+    ) {
       warnings.push(
         `[[agent.ingress]] workload_port is ${String(entry.workload_port)} in ` +
           `${context.profileFile}, but the agent keeps the command and the port of the template, ` +
