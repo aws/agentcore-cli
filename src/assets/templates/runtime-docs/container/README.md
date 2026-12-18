@@ -88,7 +88,7 @@ Full contract: https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/run
 
 Every protocol also shares these:
 
-- AgentCore runs your image on **ARM64** Linux and expects the server to
+- AgentCore runs your image on **{{archLabel}}** Linux and expects the server to
   listen on `0.0.0.0`.
 - Each request carries an `X-Amzn-Bedrock-AgentCore-Runtime-Session-Id`
   header. Requests with the same session ID go to the same session (the same
@@ -149,8 +149,8 @@ More: https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-v2-o
 
 ## The image
 
-- **ARM64.** AgentCore runs ARM64 Linux, so your base image has to support
-  `linux/arm64`. Most official images do.
+- **{{archLabel}}.** AgentCore runs {{archLabel}} Linux, so your base image has to
+  support `{{dockerPlatform}}`. Most official images do.
 - **Port.** Listen on `0.0.0.0` on port {{port}} and `EXPOSE` it. `agentcore dev`
   sets `PORT`{{#if (eq protocol "MCP")}} (and `FASTMCP_PORT`){{/if}} to the same port. Reading it is optional.
 - **Non-root user.** Recommended: run as a non-root user (for example

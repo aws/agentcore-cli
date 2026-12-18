@@ -11,7 +11,7 @@ fail. `README.md` in this folder explains each rule in more detail.
   `"buildContextPath"` in agentcore.json names another). Build everything inside
   the image (compile, install dependencies). `agentcore deploy` runs only
   `docker build`, in AWS CodeBuild or locally for a ContainerLocal build.
-- Use a base image that supports `linux/arm64`. AgentCore runs ARM64 Linux.
+- Use a base image that supports `{{dockerPlatform}}`. AgentCore runs {{archLabel}} Linux.
 {{#if (eq protocol "HTTP")}}
 - Serve the AgentCore HTTP contract on `0.0.0.0` port 8080: `POST /invocations`
   (JSON in; JSON or `text/event-stream` out) and `GET /ping` (returns
