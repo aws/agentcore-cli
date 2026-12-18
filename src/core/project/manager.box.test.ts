@@ -13,7 +13,7 @@ import type { RecordFiles } from "./boxGatewayTargets";
 import { boxGatewayLogsNotice, FsProjectManager } from "./manager";
 import { newProjectSpec } from "./templates/project";
 import { defaultLogTargetNotice } from "./runtimeProfile/rules/additions";
-import { boxStartFolder, renderAwsMetadataPolicy } from "./templates/boxProfile";
+import { boxProfilePorts, boxStartFolder, renderAwsMetadataPolicy } from "./templates/boxProfile";
 import { customJwtGatewayNotice, httpTargetsNotice } from "./boxNetwork/projectGateways";
 import { boxGatewaySpec, ProjectSpecSchema } from "../../projectSchemas/project";
 
@@ -1106,6 +1106,45 @@ describe("gateway targets in a Box project", () => {
     );
     expect(await specText(project)).toBe(before);
     expect(existsSync(recordOf(project))).toBe(false);
+  });
+
+  test("add runtime gives a second CodeZip box runtime the next free port pair", async () => {
+    const manager = subject();
+    const project = await createdProject(manager);
+    const first = join(project.rootPath, ".box", "agent", "local", "profile.toml");
+    await mkdir(dirname(first), { recursive: true });
+    await writeFile(first, '[[agent.ingress]]\nlisten = "127.0.0.1:8080"\nworkload_port = 8081\n');
+
+    await drain(
+      manager.addResource(project, {
+        resourceType: "runtime",
+        resourceConfig: { name: "search", language: "Python", protocol: "HTTP" },
+      } as never),
+    );
+
+    const second = join(project.rootPath, ".box", "search", "local", "profile.toml");
+    expect(boxProfilePorts(await readFile(second, "utf8"))).toEqual({
+      ingress: 8082,
+      workload: 8083,
+    });
+  });
+
+  test("add runtime gives the first port pair when no other box runtime has a profile", async () => {
+    const manager = subject();
+    const project = await createdProject(manager);
+
+    await drain(
+      manager.addResource(project, {
+        resourceType: "runtime",
+        resourceConfig: { name: "search", language: "Python", protocol: "HTTP" },
+      } as never),
+    );
+
+    const second = join(project.rootPath, ".box", "search", "local", "profile.toml");
+    expect(boxProfilePorts(await readFile(second, "utf8"))).toEqual({
+      ingress: 8080,
+      workload: 8081,
+    });
   });
 
   test("add runtime warns when the kept box profile is for another protocol", async () => {

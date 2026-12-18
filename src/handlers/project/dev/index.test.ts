@@ -687,6 +687,22 @@ describe("project dev headless multi-agent", () => {
     expect(codeZip.inputs).toHaveLength(0);
   });
 
+  test("refuses two CodeZip box runtimes whose profiles share their ports, before starting any", async () => {
+    const boxed = (name: string): ProjectRuntime => ({
+      ...runtime(name),
+      box: { version: "1.0.0" },
+    });
+    const both = project(boxed("ta"), boxed("tb"));
+    const codeZip = stayingRunner();
+    const subject = harness({
+      project: { ...both, spec: { ...both.spec, projectType: "box" } } as Project,
+      codeZip,
+    });
+
+    await expect(subject.run()).rejects.toThrow("'ta' and 'tb' on port 8080 and 8081");
+    expect(codeZip.inputs).toHaveLength(0);
+  });
+
   test("exits non-zero when every agent fails to start", async () => {
     const subject = harness({ project: twoRuntimes() });
 

@@ -30,23 +30,55 @@ export async function resolveDevPort(
   return findFreePort(DEV_PORTS[protocol ?? "HTTP"], explicitPort, checkPort, signal);
 }
 
+export type BoxDevPorts = ReadonlyMap<
+  string,
+  { readonly ingress: number; readonly workload: number }
+>;
+
+export async function resolveRuntimeDevPort(
+  runtime: Pick<ProjectRuntime, "name" | "protocol">,
+  explicitPort: number | undefined,
+  checkPort: PortChecker,
+  signal: AbortSignal,
+  boxPorts: BoxDevPorts = new Map(),
+): Promise<DevPort> {
+  const own = boxPorts.get(runtime.name);
+  const blocked = new Set<number>();
+  for (const [name, pair] of boxPorts) {
+    if (name === runtime.name) continue;
+    blocked.add(pair.ingress);
+    blocked.add(pair.workload);
+  }
+  if (own !== undefined) {
+    blocked.add(own.workload);
+    blocked.delete(own.ingress);
+  }
+  return findFreePort(
+    own?.ingress ?? DEV_PORTS[runtime.protocol ?? "HTTP"],
+    explicitPort,
+    async (candidate, checkSignal) => !blocked.has(candidate) && checkPort(candidate, checkSignal),
+    signal,
+  );
+}
+
 /** Resolve distinct ports for runtimes before launching any of them. */
 export async function resolveDevPorts(
   runtimes: ProjectRuntime[],
   explicitPort: number | undefined,
   checkPort: PortChecker,
   signal: AbortSignal,
+  boxPorts: BoxDevPorts = new Map(),
 ): Promise<Map<string, number>> {
   const ports = new Map<string, number>();
   const reservedPorts = new Set<number>();
-
   for (const runtime of runtimes) {
-    const { port } = await resolveDevPort(
-      runtime.protocol,
+    const { port } = await resolveRuntimeDevPort(
+      runtime,
       explicitPort,
       async (candidate, checkSignal) =>
         !reservedPorts.has(candidate) && checkPort(candidate, checkSignal),
       signal,
+      boxPorts,
     );
     ports.set(runtime.name, port);
     reservedPorts.add(port);

@@ -20,10 +20,13 @@ import {
   boxIngressPort,
   boxLocalProfileFile,
   boxLocalProfilePath,
+  boxProfilePorts,
   boxStartFolder,
   observabilityOff,
   runsInBox,
 } from "../project/templates/boxProfile";
+import type { ProjectRuntime } from "../../projectSchemas/runtime";
+import type { BoxDevPorts } from "./port";
 
 type BoxDevRunnerConfig = {
   /** The runner used when the project has no box profile. */
@@ -154,7 +157,7 @@ export class BoxDevRunner implements DevRunner {
       );
     }
     const profileText = readFileSync(profile, "utf8");
-    const listen = boxIngressPort(input.runtime.protocol);
+    const listen = boxProfilePorts(profileText)?.ingress ?? boxIngressPort(input.runtime.protocol);
     if (input.port !== listen) {
       throw new InputValidationError(
         `the box profile ${profile} listens on port ${listen}, but dev chose port ` +
@@ -294,5 +297,43 @@ export function notBoxProjectMessage(runtimeName: string): string {
 function credentialEnvironment(env: Record<string, string> | undefined): Record<string, string> {
   return Object.fromEntries(
     Object.entries(env ?? {}).filter(([name]) => !name.startsWith("OTEL_")),
+  );
+}
+
+export function boxDevPorts(
+  projectRoot: string,
+  boxProject: boolean,
+  runtimes: readonly ProjectRuntime[],
+): BoxDevPorts {
+  const ports = new Map<string, { ingress: number; workload: number }>();
+  for (const runtime of runtimes) {
+    if (runtime.build !== "CodeZip" || !runsInBox(boxProject, runtime)) continue;
+    const path = boxLocalProfilePath(projectRoot, runtime.name);
+    const declared = existsSync(path) ? boxProfilePorts(readFileSync(path, "utf8")) : undefined;
+    const ingress = declared?.ingress ?? boxIngressPort(runtime.protocol);
+    ports.set(runtime.name, { ingress, workload: declared?.workload ?? ingress + 1 });
+  }
+  return ports;
+}
+
+export function sharedBoxPortError(ports: BoxDevPorts): string | undefined {
+  const entries = [...ports];
+  const clashes: string[] = [];
+  for (let first = 0; first < entries.length; first++) {
+    for (let second = first + 1; second < entries.length; second++) {
+      const [a, pa] = entries[first]!;
+      const [b, pb] = entries[second]!;
+      const shared = [pa.ingress, pa.workload].filter(
+        (port) => port === pb.ingress || port === pb.workload,
+      );
+      if (shared.length > 0) clashes.push(`'${a}' and '${b}' on port ${shared.join(" and ")}`);
+    }
+  }
+  if (clashes.length === 0) return undefined;
+  return (
+    `The box profiles of ${clashes.join(", ")} listen on the same port, so agentcore dev cannot ` +
+    "run them at the same time. Run one with `agentcore dev --agent <name>`, or give one of them " +
+    "two free ports in its .box/<name>/local/profile.toml: [[agent.ingress]] listen and " +
+    "workload_port, and the agent's own port in [agent] command and [agent.env]."
   );
 }

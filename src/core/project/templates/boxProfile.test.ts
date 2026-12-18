@@ -15,8 +15,11 @@ import { buildHostMap } from "../boxNetwork/hostMap";
 import {
   AWS_METADATA_POLICY_FILE,
   AWS_METADATA_RULE_IDS,
+  boxProfilePorts,
   boxProfileWarnings,
   boxStartFolder,
+  boxTemplateIngressPort,
+  freeBoxIngressPort,
   boxUvSyncEnv,
   hasBoxProfile,
   renderAgentCoreCodeZipPack,
@@ -855,5 +858,90 @@ describe("renderAgentCoreCodeZipPack", () => {
       }
       expect(pattern.test("/opt/x --reload")).toBe(false);
     }
+  });
+});
+
+describe("the ingress port of a CodeZip box profile", () => {
+  test("listens on the port it gets, and runs the agent one above it", () => {
+    const agent = parse(renderBoxProfile("V3Demo", STRANDS, REGION, 8082)!).agent as Record<
+      string,
+      any
+    >;
+
+    expect(agent.ingress).toEqual([{ listen: "127.0.0.1:8082", workload_port: 8083 }]);
+    expect(agent.command.slice(-2)).toEqual(["--port", "8083"]);
+    expect(agent.env.PORT).toBe("8083");
+  });
+
+  test("names the port it gets in the A2A agent card", () => {
+    const runtime = template("a2a-python-strands-box");
+    const agent = parse(renderBoxProfile("V3Demo", runtime, REGION, 9002)!).agent as Record<
+      string,
+      any
+    >;
+
+    expect(agent.env).toMatchObject({
+      A2A_PORT: "9003",
+      AGENTCORE_RUNTIME_URL: "http://localhost:9002/",
+    });
+  });
+
+  test("keeps the image's ports in a container profile", () => {
+    const runtime = template("agent-python-strands-box-container");
+
+    expect(renderBoxProfile("V3Demo", runtime, REGION, 8082)).toBe(
+      renderBoxProfile("V3Demo", runtime, REGION),
+    );
+  });
+
+  test("is the protocol's port when it gets none", () => {
+    expect(renderBoxProfile("V3Demo", STRANDS, REGION, 8080)).toBe(
+      renderBoxProfile("V3Demo", STRANDS, REGION),
+    );
+  });
+});
+
+describe("boxProfilePorts", () => {
+  test("reads the first ingress of a profile", () => {
+    expect(boxProfilePorts(renderBoxProfile("V3Demo", STRANDS, REGION, 8084)!)).toEqual({
+      ingress: 8084,
+      workload: 8085,
+    });
+  });
+
+  test.each([
+    ["no ingress", 'packs = ["@box/base"]\n'],
+    ["a listen with no port", '[[agent.ingress]]\nlisten = "127.0.0.1"\n'],
+    ["text that is not TOML", "[[agent.ingress"],
+  ])("is undefined for %s", (_, text) => {
+    expect(boxProfilePorts(text)).toBeUndefined();
+  });
+
+  test("gives the template port only for a pair that the CLI writes", () => {
+    expect(
+      boxTemplateIngressPort(
+        '[[agent.ingress]]\nlisten = "127.0.0.1:8082"\nworkload_port = 8083\n',
+      ),
+    ).toBe(8082);
+    expect(
+      boxTemplateIngressPort(
+        '[[agent.ingress]]\nlisten = "127.0.0.1:9000"\nworkload_port = 7000\n',
+      ),
+    ).toBeUndefined();
+  });
+});
+
+describe("freeBoxIngressPort", () => {
+  test.each([
+    ["no runtime", [], 8080],
+    ["one runtime on the default pair", [8080, 8081], 8082],
+    ["a port taken in the default pair", [8081], 8082],
+    ["two runtimes", [8080, 8081, 8082, 8083], 8084],
+  ])("gives %s's next HTTP pair", (_, taken, port) => {
+    expect(freeBoxIngressPort("HTTP", new Set(taken))).toBe(port);
+  });
+
+  test("starts at the protocol's own port", () => {
+    expect(freeBoxIngressPort("MCP", new Set([8000, 8001]))).toBe(8002);
   });
 });

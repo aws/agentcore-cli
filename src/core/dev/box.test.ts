@@ -13,7 +13,13 @@ import { BOX_INSTALL_HINT } from "../project/backends/boxRelease";
 import { renderBoxProfile } from "../project/templates/boxProfile";
 import { resolveRuntimeTemplateShortcut } from "../../handlers/project/shortcuts";
 import { ENV_LOCAL_RELATIVE_PATH } from "../project/envLocal";
-import { BoxDevRunner, hostLibraryFolders, withHostLibraries } from "./box";
+import {
+  BoxDevRunner,
+  boxDevPorts,
+  hostLibraryFolders,
+  sharedBoxPortError,
+  withHostLibraries,
+} from "./box";
 import { NO_AUTO_INSTRUMENTATION } from "./codezip";
 
 /** The line of a CodeZip profile that names its runtime's folder. */
@@ -859,5 +865,102 @@ describe("hostLibraryFolders", () => {
   test("names /usr/lib64 on Amazon Linux and Fedora, which have no multiarch folder", () => {
     expect(hostLibraryFolders("linux", on("/usr/lib64"))).toEqual(["/usr/lib64"]);
     expect(hostLibraryFolders("linux", on())).toEqual([]);
+  });
+});
+
+const AT_8082 =
+  'read = ["${{ workspace }}"]\n\n[[agent.ingress]]\nlisten = "127.0.0.1:8082"\nworkload_port = 8083\n';
+
+describe("the ports of a box profile", () => {
+  test("runs the agent on the ingress port its profile declares", async () => {
+    const { projectRoot, calls, runner } = await scene(true, true, { profile: AT_8082 });
+
+    await collect(runner.run(input(projectRoot, 8082)));
+
+    expect(calls).toHaveLength(1);
+  });
+
+  test("refuses the protocol's port when the profile declares another", async () => {
+    const { projectRoot, calls, runner } = await scene(true, true, { profile: AT_8082 });
+
+    const run = collect(runner.run(input(projectRoot, 8080)));
+
+    await expect(run).rejects.toThrow(
+      "listens on port 8082, but dev chose port 8080. Free port 8082, then retry.",
+    );
+    expect(calls).toEqual([]);
+  });
+});
+
+describe("boxDevPorts", () => {
+  const runtime = (name: string, build: string, box = true) =>
+    ({
+      name,
+      build,
+      codeLocation: `app/${name}`,
+      protocol: "HTTP",
+      ...(box && { box: { version: "1.0.0" } }),
+    }) as unknown as ProjectRuntime;
+
+  test("reads the port pair of each CodeZip box runtime from its profile", async () => {
+    const projectRoot = await temp("agentcore-box-ports-");
+    const local = join(projectRoot, ".box", "second", "local");
+    await mkdir(local, { recursive: true });
+    await writeFile(join(local, "profile.toml"), AT_8082);
+
+    const ports = boxDevPorts(projectRoot, true, [
+      runtime("agent", "CodeZip"),
+      runtime("second", "CodeZip"),
+      runtime("image", "Container"),
+      runtime("plain", "CodeZip", false),
+    ]);
+
+    expect(Object.fromEntries(ports)).toEqual({
+      agent: { ingress: 8080, workload: 8081 },
+      second: { ingress: 8082, workload: 8083 },
+    });
+  });
+
+  test("gives no runtime box ports in a project that is not a Box project", async () => {
+    const projectRoot = await temp("agentcore-box-ports-");
+
+    expect(boxDevPorts(projectRoot, false, [runtime("agent", "CodeZip")]).size).toBe(0);
+  });
+});
+
+describe("sharedBoxPortError", () => {
+  test("names the two runtimes, the shared port, and the fix", () => {
+    const message = sharedBoxPortError(
+      new Map([
+        ["agent", { ingress: 8080, workload: 8081 }],
+        ["second", { ingress: 8080, workload: 8081 }],
+      ]),
+    );
+
+    expect(message).toContain("'agent' and 'second' on port 8080 and 8081");
+    expect(message).toContain("agentcore dev --agent <name>");
+    expect(message).toContain("[[agent.ingress]] listen and workload_port");
+  });
+
+  test("finds a workload port that is another runtime's ingress port", () => {
+    expect(
+      sharedBoxPortError(
+        new Map([
+          ["agent", { ingress: 8080, workload: 8081 }],
+          ["second", { ingress: 8081, workload: 8082 }],
+        ]),
+      ),
+    ).toContain("'agent' and 'second' on port 8081");
+  });
+
+  test("is silent for runtimes with their own ports", () => {
+    expect(
+      sharedBoxPortError(
+        new Map([
+          ["agent", { ingress: 8080, workload: 8081 }],
+          ["second", { ingress: 8082, workload: 8083 }],
+        ]),
+      ),
+    ).toBeUndefined();
   });
 });

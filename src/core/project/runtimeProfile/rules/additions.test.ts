@@ -128,6 +128,7 @@ function contextOf(
     telemetry?: readonly CloudWatchTelemetry[];
     thirdPartyTelemetry?: readonly ThirdPartyTelemetry[];
     boxVersion?: string;
+    codeZipIngressPort?: number;
   } = {},
 ) {
   const spec = specOf(runtime, options.memories);
@@ -146,6 +147,9 @@ function contextOf(
     ...(options.thirdPartyTelemetry && { thirdPartyTelemetry: options.thirdPartyTelemetry }),
     ruleIds: new Set(),
     places: new Map(),
+    ...(options.codeZipIngressPort !== undefined && {
+      codeZipIngressPort: options.codeZipIngressPort,
+    }),
   });
 }
 
@@ -169,7 +173,7 @@ function withRuntimeRegion(profile: TomlTable): TomlTable {
 }
 
 /** The local profile that `agentcore create` writes for `runtime`, as a table. */
-function createdProfile(runtime: ProjectRuntime): TomlTable {
+function createdProfile(runtime: ProjectRuntime, codeZipIngressPort?: number): TomlTable {
   const input = {
     runtimeName: runtime.name,
     build: runtime.build,
@@ -179,7 +183,7 @@ function createdProfile(runtime: ProjectRuntime): TomlTable {
     modelProvider: runtime.modelProvider,
     boxTemplate: true,
   } as ScaffoldRuntimeInput;
-  return parse(renderBoxProfile("demo", input, CREATE_REGION)!) as TomlTable;
+  return parse(renderBoxProfile("demo", input, CREATE_REGION, codeZipIngressPort)!) as TomlTable;
 }
 
 /** The `[telemetry]` of a local profile: a CloudWatch target of each kind, signed under dev. */
@@ -1046,6 +1050,17 @@ describe("the additions rule", () => {
     ]);
     expect(agentOf(moved.table).ingress).toEqual([{ listen: "0.0.0.0:8080", workload_port: 9001 }]);
     expect(moved.warnings).toEqual([]);
+  });
+
+  test("gives a runtime that add runtime put on its own ports the ports of the Runtime, with no warning", () => {
+    const local = createdProfile(CODEZIP, 8082);
+
+    const own = apply(local, contextOf(CODEZIP, { codeZipIngressPort: 8082 }));
+    const first = apply(createdProfile(CODEZIP), contextOf(CODEZIP));
+
+    expect(own.warnings).toEqual([]);
+    expect(agentOf(own.table)).toEqual(agentOf(first.table));
+    expect(agentOf(own.table).ingress).toEqual([{ listen: "0.0.0.0:8080", workload_port: 8081 }]);
   });
 
   test("gives no workload_port warning when the local first ingress sets none and the agent keeps the template command", () => {
