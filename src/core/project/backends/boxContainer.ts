@@ -9,7 +9,11 @@ import type { BoxNetwork } from "../boxNetwork";
 import { isFile } from "../runtimeBuild";
 import { runtimeRunsInBox } from "../templates/boxProfile";
 import { BOX_RELEASE, type BoxRelease } from "./boxRelease";
-import { assertImageCopiesPolicyFiles, stagedRuntimeProfiles } from "./boxStaging";
+import {
+  assertImageCopiesPolicyFiles,
+  stagedRuntimeProfiles,
+  writeStagedRuntime,
+} from "./boxStaging";
 
 /** The folder a box image's Dockerfile copies its box profile and policy files from. */
 export const BOX_IMAGE_DIST = ".box-dist";
@@ -247,15 +251,15 @@ export async function stageBoxContainers(
     );
   }
   for (const stage of staged) {
-    const folder = join(project.rootPath, ...stage.dist.split("/"));
-    await rm(folder, { recursive: true, force: true });
-    await mkdir(folder, { recursive: true });
     const network = networks.find((candidate) => candidate.runtime === stage.runtime);
-    await writeFile(
-      join(folder, BOX_RELEASE_ENV),
-      boxReleaseEnv(BOX_RELEASE) + (readsSecretsManager(network) ? awsCliReleaseEnv() : ""),
+    const bytes =
+      boxReleaseEnv(BOX_RELEASE) + (readsSecretsManager(network) ? awsCliReleaseEnv() : "");
+    writeStagedRuntime(
+      project.rootPath,
+      stage,
+      writeProfile(stage),
+      new Map([[BOX_RELEASE_ENV, { kind: "file", bytes }]]),
     );
-    writeProfile(stage);
   }
   return runtimes.map((runtime) => runtime.name);
 }
