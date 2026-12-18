@@ -14,7 +14,11 @@ import { boxGatewayLogsNotice, FsProjectManager } from "./manager";
 import { newProjectSpec } from "./templates/project";
 import { defaultLogTargetNotice } from "./runtimeProfile/rules/additions";
 import { boxStartFolder, renderAwsMetadataPolicy } from "./templates/boxProfile";
-import { customJwtGatewayNotice, httpTargetsNotice } from "./boxNetwork/projectGateways";
+import {
+  boxGatewayTargetNotice,
+  customJwtGatewayNotice,
+  httpTargetsNotice,
+} from "./boxNetwork/projectGateways";
 import { boxGatewaySpec, ProjectSpecSchema } from "../../projectSchemas/project";
 
 /**
@@ -632,6 +636,59 @@ describe("gateway targets in a Box project", () => {
       httpTargetsNotice(gateways.mixed as never)!,
       customJwtGatewayNotice("secure", true),
     ]);
+  });
+
+  describe("add gateway-target on the Box gateway of a boxed runtime", () => {
+    const warningsOf = async (input: AddResourceInput) => {
+      const manager = subject();
+      const project = await createdProject(manager);
+      const warnings: string[] = [];
+      const generator = manager.addResource(project, input);
+      for (let next = await generator.next(); !next.done; next = await generator.next()) {
+        if (next.value.type === "warning") warnings.push(next.value.message);
+      }
+      return warnings;
+    };
+
+    test("says the box cannot call an MCP target there, and points to the box profile", async () => {
+      const input = mcpTarget("weather");
+      expect(await warningsOf(input)).toEqual([
+        boxGatewayTargetNotice(
+          "agent-box-egress",
+          "agent",
+          ".box/agent/local/profile.toml",
+          input.resourceConfig as never,
+        ),
+      ]);
+      expect((await warningsOf(input))[0]).toContain(
+        "the box cannot call its mcpServer target 'weather'",
+      );
+    });
+
+    test("says the profile's policy decides a passthrough target's host", async () => {
+      const [warning] = await warningsOf(boxTarget("search"));
+      expect(warning).toContain(
+        "The box calls search.example.com through the target 'search' only when the policy of " +
+          ".box/agent/local/profile.toml permits search.example.com.",
+      );
+    });
+
+    test("gives no Box gateway notice for a gateway that no runtime binds", async () => {
+      const manager = subject();
+      let project = await createdProject(manager);
+      project = await drain(
+        manager.addResource(project, {
+          resourceType: "gateway",
+          resourceConfig: { name: "tools", targets: [], authorizerType: "AWS_IAM" } as never,
+        }),
+      );
+      const warnings: string[] = [];
+      const generator = manager.addResource(project, mcpTarget("weather", "tools"));
+      for (let next = await generator.next(); !next.done; next = await generator.next()) {
+        if (next.value.type === "warning") warnings.push(next.value.message);
+      }
+      expect(warnings.filter((warning) => warning.includes("Box gateway"))).toEqual([]);
+    });
   });
 
   test("add gateway-target gives no notice for an HTTP target in a project with no boxed runtime", async () => {
