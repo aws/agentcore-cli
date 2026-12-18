@@ -19,9 +19,9 @@ The toolkit does not build, copy, publish, or check the existence of this image.
 - `build` must be `"Container"`; when omitted, the CLI writes `"build": "Container"`. `CodeZip` and
   `ContainerLocal` are rejected.
 - `dockerfile`, `buildContextPath`, and `customDockerBuildArgs` are rejected: the image is not built.
-- `--language` is optional. The persisted Runtime keeps schema-required `entrypoint` and
-  `codeLocation` placeholders, but the CLI creates no source folder, and build and deploy do not
-  read those placeholders or any local Dockerfile or manifest.
+- `--language` is optional. Without it, the persisted Runtime has no `entrypoint`: the image decides
+  what runs. `codeLocation` is a schema-required placeholder. The CLI creates no source folder, and
+  build and deploy do not read `codeLocation` or any local Dockerfile or manifest.
 
 All other `add runtime` flags (`--protocol`, `--network-mode`, `--environment-variables`, and so
 on) work as usual.
@@ -60,8 +60,9 @@ another account, its repository policy must also allow the Runtime's execution r
 account) as a principal for `ecr:BatchGetImage`, `ecr:GetDownloadUrlForLayer`, and
 `ecr:BatchCheckLayerAvailability`; otherwise the Runtime cannot pull the image.
 
-This feature requires `@aws/agentcore-cdk` 1.3.0 or newer. Older packages can
+This feature requires `@aws/agentcore-cdk` 1.3.0 or newer, and a Runtime without an `entrypoint`
+(added without `--language`) requires 1.8.0 or newer. Older packages can
 silently strip unknown schema properties, so before building or deploying, the CLI checks that the
 project's package supports every feature the project uses (pre-built Runtime images,
-`ContainerLocal`) and fails with the missing feature named. A package that is installed but fails
-to load is reported with its own load error instead.
+`ContainerLocal`, a Runtime without an entrypoint) and fails with the missing feature named. A
+package that is installed but fails to load is reported with its own load error instead.

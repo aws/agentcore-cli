@@ -254,6 +254,7 @@ describe("assertCdkFeatureSupport", () => {
       ContainerLocal: "1.2.0",
       "Runtime containerUri": "1.3.0",
       "Runtime cpuConfigurations": "1.7.0",
+      "Runtime without entrypoint": "1.8.0",
       "merchant payment credentials (Stripe, PayPal, Amazon Pay)": "1.4.0",
       "AwsBilling payment connectors": "1.4.0",
     });
@@ -378,6 +379,17 @@ describe("cdkFeaturesFor", () => {
     expect(
       cdkFeaturesFor({ "runtime/a": "CodeZip" }, { credentials: [], runtimes: [] }),
     ).not.toContain("Runtime cpuConfigurations");
+  });
+
+  test("a runtime without an entrypoint needs the CDK release that allows it", () => {
+    const runtimes = [
+      { name: "zip", build: "CodeZip", entrypoint: "main.py" },
+      { name: "java", build: "Container" },
+    ] as unknown as ProjectSpec["runtimes"];
+    expect(cdkFeaturesFor({}, { credentials: [], runtimes: runtimes.slice(0, 1) })).toEqual([]);
+    expect(cdkFeaturesFor({}, { credentials: [], runtimes })).toEqual([
+      "Runtime without entrypoint",
+    ]);
   });
   test("derives payment features from merchant credentials and AwsBilling connectors", () => {
     const credential = (provider: "CoinbaseCDP" | "Stripe") =>

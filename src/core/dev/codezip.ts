@@ -36,6 +36,10 @@ export class CodeZipDevRunner implements DevRunner {
     }
     resolvePathWithinProject(input.projectRoot, directory, "runtime code directory");
 
+    // The schema requires an entrypoint for CodeZip builds, the only ones run here.
+    if (input.runtime.entrypoint === undefined) {
+      throw new ResourceNotFoundError(`runtime "${input.runtime.name}" has no entrypoint`);
+    }
     const [entrypoint] = input.runtime.entrypoint.split(":");
     // the spec stores `.js` to be compatible with deploy, but dev uses `tsx watch` on the source code.
     // therefore we take the `.ts` version of the entrypoint if it exists for dev, and fallback to the
@@ -154,7 +158,7 @@ function commandForRuntime(
     };
   }
 
-  const [, handler = "app"] = input.runtime.entrypoint.split(":");
+  const [, handler = "app"] = (input.runtime.entrypoint ?? "").split(":");
   const module = entrypoint.replace(/\.py$/, "").replaceAll("/", ".");
   return {
     command: [

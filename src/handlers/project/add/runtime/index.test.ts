@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdir, readdir, writeFile } from "node:fs/promises";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createRootHandler } from "../../../index";
 import {
@@ -86,7 +87,6 @@ describe("runtime pre-built image (--build-config containerUri)", () => {
     expect(await runtimeOf(projectRoot, "image")).toEqual({
       name: "image",
       codeLocation: "app/image",
-      entrypoint: "main.py",
       build: "Container",
       protocol: "HTTP",
       containerUri,
@@ -200,6 +200,77 @@ describe("runtime pre-built image (--build-config containerUri)", () => {
         JSON.stringify({ containerUri: privateUri }),
       ]),
     ).rejects.toThrow(/--build-config cannot be combined/);
+  });
+});
+
+describe("project add runtime: container build without --language", () => {
+  // Which docs a runtime got, by their section headings.
+  const headings = (markdown: string) =>
+    markdown.split("\n").filter((line) => line.startsWith("## "));
+  const templateHeadings = (language: string) =>
+    headings(
+      readFileSync(
+        join(import.meta.dir, `../../../../assets/templates/runtime-docs/${language}/README.md`),
+        "utf-8",
+      ),
+    );
+  test.each(["Container", "ContainerLocal"])(
+    "a %s build gets no entrypoint and container docs instead of language docs",
+    async (build) => {
+      const { projectRoot, cleanup } = await initProject();
+      cleanups.push(cleanup);
+      const dockerfile = join(projectRoot, "Dockerfile");
+      await writeFile(dockerfile, "FROM scratch\n");
+      await run([
+        "add",
+        "runtime",
+        "--name",
+        "java_agent",
+        "--build-config",
+        JSON.stringify({ build, dockerfile }),
+      ]);
+      expect(await runtimeOf(projectRoot, "java_agent")).not.toHaveProperty("entrypoint");
+      const appDir = join(projectRoot, "app", "java_agent");
+      expect(headings(await Bun.file(join(appDir, "README.md")).text())).toEqual(
+        templateHeadings("container"),
+      );
+      expect(await Bun.file(join(appDir, "AGENTS.md")).exists()).toBe(true);
+    },
+  );
+
+  test("--language with a container build still writes its entrypoint and language docs", async () => {
+    const { projectRoot, cleanup } = await initProject();
+    cleanups.push(cleanup);
+    const dockerfile = join(projectRoot, "Dockerfile");
+    await writeFile(dockerfile, "FROM scratch\n");
+    await run([
+      "add",
+      "runtime",
+      "--name",
+      "ts_agent",
+      "--language",
+      "typescript",
+      "--build-config",
+      JSON.stringify({ build: "Container", dockerfile }),
+    ]);
+    expect(await runtimeOf(projectRoot, "ts_agent")).toMatchObject({ entrypoint: "main.js" });
+    const readme = await Bun.file(join(projectRoot, "app", "ts_agent", "README.md")).text();
+    expect(headings(readme)).toEqual(templateHeadings("typescript"));
+  });
+
+  test("a CodeZip build still needs --language", async () => {
+    const { cleanup } = await initProject();
+    cleanups.push(cleanup);
+    await expect(
+      run([
+        "add",
+        "runtime",
+        "--name",
+        "zip_agent",
+        "--build-config",
+        JSON.stringify({ build: "CodeZip" }),
+      ]),
+    ).rejects.toThrow("required option '--language <language>' not specified");
   });
 });
 
