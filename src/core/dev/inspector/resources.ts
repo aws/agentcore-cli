@@ -1,12 +1,27 @@
 import type { HttpResponse } from "../../../io/httpServer";
 import { apiError, json } from "./respond";
-import type { InspectorDeps } from "./types";
+import type { InspectorDeps, InspectorMemory } from "./types";
 
 export function handleResources(deps: InspectorDeps): HttpResponse {
   const project = deps.project;
   if (!project) return apiError(404, "No agentcore project found");
 
   const spec = project.spec;
+  const memoriesByName = new Map<string, InspectorMemory>(
+    spec.memories.map((memory) => [
+      memory.name,
+      {
+        name: memory.name,
+        strategies: memory.strategies.map((strategy) => ({
+          type: strategy.type,
+          namespaceTemplates: strategy.namespaceTemplates ?? strategy.namespaces ?? [],
+        })),
+        expiryDays: memory.eventExpiryDuration,
+      },
+    ]),
+  );
+  for (const memory of deps.memories ?? []) memoriesByName.set(memory.name, memory);
+
   // The literal is the wire contract. The SPA depends on these exact field names.
   const resources = {
     success: true,
@@ -23,14 +38,7 @@ export function handleResources(deps: InspectorDeps): HttpResponse {
     })),
     // Project schema has no per-harness model or tool spec yet, so neutral defaults.
     harnesses: spec.harnesses.map((harness) => ({ name: harness.name, model: "", tools: [] })),
-    memories: spec.memories.map((memory) => ({
-      name: memory.name,
-      strategies: memory.strategies.map((strategy) => ({
-        type: strategy.type,
-        namespaceTemplates: strategy.namespaceTemplates ?? strategy.namespaces ?? [],
-      })),
-      expiryDays: memory.eventExpiryDuration,
-    })),
+    memories: [...memoriesByName.values()],
     credentials: spec.credentials.map((credential) => ({
       name: credential.name,
       type: credential.authorizerType,

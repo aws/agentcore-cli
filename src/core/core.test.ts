@@ -17,6 +17,7 @@ import {
   ListActorsCommand,
   ListEventsCommand,
   ListMemoryRecordsCommand,
+  RetrieveMemoryRecordsCommand,
   ListSessionsCommand,
   ValidationException,
   type BedrockAgentCoreClient,
@@ -362,6 +363,28 @@ test("listMemoryRecords sends a ListMemoryRecordsCommand on the data client", as
   expect(sent).toHaveLength(1);
   expect(sent[0]).toBeInstanceOf(ListMemoryRecordsCommand);
   expect((sent[0] as ListMemoryRecordsCommand).input).toEqual(input);
+});
+
+test("retrieveMemoryRecords sends a RetrieveMemoryRecordsCommand on the data client", async () => {
+  const sent: unknown[] = [];
+  const response = { memoryRecordSummaries: [], nextToken: "next" };
+  const core = coreWithDataSend(async (command) => {
+    sent.push(command);
+    return response;
+  });
+  const input = {
+    memoryId: "memory-123",
+    namespace: "/customers/acme",
+    searchCriteria: { searchQuery: "recent order", topK: 10 },
+    maxResults: 10,
+  };
+
+  const result = await core.memory.retrieveMemoryRecords(input, { region: "us-east-1" });
+
+  expect(result).toBe(response);
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toBeInstanceOf(RetrieveMemoryRecordsCommand);
+  expect((sent[0] as RetrieveMemoryRecordsCommand).input).toEqual(input);
 });
 
 test("getRuntime sends the abort signal to the control client", async () => {

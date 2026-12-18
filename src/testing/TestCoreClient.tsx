@@ -116,6 +116,8 @@ import type {
   ListEventsOutput,
   ListMemoryRecordsInput,
   ListMemoryRecordsOutput,
+  RetrieveMemoryRecordsInput,
+  RetrieveMemoryRecordsOutput,
   ListRecommendationsResponse,
   ListSessionsInput,
   ListSessionsOutput,
@@ -980,6 +982,10 @@ export class TestMemoryClient implements CoreMemoryClient {
   private listEventResponses = new Map<string | undefined, ListEventsOutput>();
   private getMemoryRecordResponse: GetMemoryRecordOutput = DEFAULT_GET_MEMORY_RECORD_RESPONSE;
   private listMemoryRecordResponses = new Map<string | undefined, ListMemoryRecordsOutput>();
+  private retrieveMemoryRecordResponses = new Map<
+    string | undefined,
+    RetrieveMemoryRecordsOutput
+  >();
   private error?: Error;
 
   setGetResponse(response: GetMemoryOutput): this {
@@ -1019,6 +1025,14 @@ export class TestMemoryClient implements CoreMemoryClient {
 
   setListMemoryRecordsResponse(response: ListMemoryRecordsOutput, forNextToken?: string): this {
     this.listMemoryRecordResponses.set(forNextToken, response);
+    return this;
+  }
+
+  setRetrieveMemoryRecordsResponse(
+    response: RetrieveMemoryRecordsOutput,
+    forNextToken?: string,
+  ): this {
+    this.retrieveMemoryRecordResponses.set(forNextToken, response);
     return this;
   }
 
@@ -1102,6 +1116,18 @@ export class TestMemoryClient implements CoreMemoryClient {
       this.listMemoryRecordResponses.get(input.nextToken) ??
       this.listMemoryRecordResponses.get(undefined) ??
       DEFAULT_LIST_MEMORY_RECORDS_RESPONSE
+    );
+  }
+
+  async retrieveMemoryRecords(
+    input: RetrieveMemoryRecordsInput,
+    options: CoreOptions,
+  ): Promise<RetrieveMemoryRecordsOutput> {
+    this.calls.push({ method: "retrieveMemoryRecords", args: [input, options] });
+    if (this.error) throw this.error;
+    return (
+      this.retrieveMemoryRecordResponses.get(input.nextToken) ??
+      this.retrieveMemoryRecordResponses.get(undefined) ?? { memoryRecordSummaries: [] }
     );
   }
 }
