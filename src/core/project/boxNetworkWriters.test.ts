@@ -1,5 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AgentCoreGatewaySchema, type AgentCoreGatewayTarget } from "../../projectSchemas/gateway";
@@ -18,6 +26,7 @@ import {
   telemetryPolicyWriter,
   type BoxNetworkWriteContext,
   type BoxNetworkWriter,
+  writeBoxNetworkFiles,
 } from "./boxNetworkWriters";
 import { BOX_GATEWAY_TARGETS_FILE } from "./boxNetwork";
 import { ENV_LOCAL_RELATIVE_PATH } from "./envLocal";
@@ -974,5 +983,51 @@ describe("runtimeProfileWriter", () => {
       { kind: "file", path: "app/agent/.box-dist/profile.toml" },
       { kind: "file", path: `app/agent/.box-dist/${AGENTCORE_PACK_PATH}` },
     ]);
+  });
+});
+
+describe("writeBoxNetworkFiles", () => {
+  const OLD = new Date("2001-01-01T00:00:00Z");
+
+  function root(): string {
+    const directory = mkdtempSync(join(tmpdir(), "box-network-files-"));
+    mkdirSync(join(directory, "agentcore"), { recursive: true });
+    writeFileSync(join(directory, "source.dw"), "permit\n");
+    return directory;
+  }
+
+  test("leaves a file that already holds the text or the bytes it would write", () => {
+    const project = root();
+    const files = [
+      { path: "agentcore/policy.json", text: "{}\n" },
+      { path: "agentcore/copy.dw", copyOf: "source.dw" },
+    ];
+    writeBoxNetworkFiles(project, files);
+    for (const { path } of files) utimesSync(join(project, path), OLD, OLD);
+
+    writeBoxNetworkFiles(project, files);
+
+    for (const { path } of files) {
+      expect(statSync(join(project, path)).mtimeMs).toBe(OLD.getTime());
+    }
+    rmSync(project, { recursive: true, force: true });
+  });
+
+  test("writes a file whose text or source changed", () => {
+    const project = root();
+    writeBoxNetworkFiles(project, [
+      { path: "agentcore/policy.json", text: "{}\n" },
+      { path: "agentcore/copy.dw", copyOf: "source.dw" },
+    ]);
+    writeFileSync(join(project, "source.dw"), "forbid\n");
+
+    writeBoxNetworkFiles(project, [
+      { path: "agentcore/policy.json", text: '{"a":1}\n' },
+      { path: "agentcore/copy.dw", copyOf: "source.dw" },
+    ]);
+
+    expect(readFileSync(join(project, "agentcore", "policy.json"), "utf8")).toBe('{"a":1}\n');
+    expect(readFileSync(join(project, "agentcore", "copy.dw"), "utf8")).toBe("forbid\n");
+    rmSync(project, { recursive: true, force: true });
   });
 });
