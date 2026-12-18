@@ -190,6 +190,38 @@ export function isHttpTarget(target: Pick<AgentCoreGatewayTarget, "targetType">)
   return NON_MCP_TARGET_TYPES.includes(target.targetType);
 }
 
+export function boxGatewayRoutesTarget(
+  target: Pick<AgentCoreGatewayTarget, "targetType" | "passthrough">,
+): boolean {
+  return target.targetType === "passthrough" && target.passthrough?.endpoint !== undefined;
+}
+
+export function boxGatewayTargetNotice(
+  gateway: string,
+  runtime: string,
+  profileFile: string,
+  target: Pick<AgentCoreGatewayTarget, "name" | "targetType" | "passthrough">,
+): string {
+  const entries =
+    `an [egress.<name>] entry for a host, or an [mcp.<name>] server with type = "http" for a ` +
+    `remote MCP server, to ${profileFile}, and permit it in that profile's policy`;
+  if (boxGatewayRoutesTarget(target)) {
+    const host = new URL(target.passthrough!.endpoint!).host;
+    return (
+      `'${gateway}' is the Box gateway of runtime '${runtime}', whose agent runs in a box. The ` +
+      `box calls ${host} through the target '${target.name}' only when the policy of ` +
+      `${profileFile} permits ${host}. Build makes the targets of this gateway from that ` +
+      `profile, so you do not need to add them by hand: add ${entries}`
+    );
+  }
+  return (
+    `'${gateway}' is the Box gateway of runtime '${runtime}', whose agent runs in a box, and the ` +
+    `box cannot call its ${target.targetType} target '${target.name}': on AgentCore Runtime, ` +
+    "build gives the box a route only to a passthrough target with an endpoint. To let the agent " +
+    `call a host or a tool, add ${entries}. Build then makes the Box gateway target for it`
+  );
+}
+
 /** The names of the HTTP targets of `gateway`. */
 function httpTargetsOf(gateway: Pick<AgentCoreGateway, "targets">): string[] {
   return gateway.targets.filter(isHttpTarget).map(({ name }) => name);
