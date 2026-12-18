@@ -3,8 +3,13 @@ import z from "zod";
 import { createInspectorHandler } from "../../../core/dev/inspector/server";
 import type { InspectorDeps } from "../../../core/dev/inspector/types";
 import { rewriteOtelEndpointForContainer } from "../../../core/dev/otel/collector";
-import { findFreePort, resolveDevPort, resolveDevPorts } from "../../../core/dev/port";
-import { boxWorkloadPort, runsInBox } from "../../../core/project/templates/boxProfile";
+import {
+  findFreePort,
+  resolveDevPorts,
+  resolveRuntimeDevPort,
+  type BoxDevPorts,
+} from "../../../core/dev/port";
+import { boxDevPorts, sharedBoxPortError } from "../../../core/dev/box";
 import { projectSpecPath } from "../../../core/project/fsUtils";
 import type { V0DeployRunner } from "../../../core/project/legacy/deploy";
 import { DevSupervisor, type SupervisorConfig } from "../../../core/dev/supervisor";
@@ -431,6 +436,14 @@ async function runRuntimeDev({
           const warning = hooksConfigurationWarning(runtime);
           if (warning) renderStatus({ io: config.io, message: `Warning: ${warning}`, json });
         }
+        const boxPorts = boxDevPorts(project.rootPath, isBoxProject(synced.project.spec), runtimes);
+        const sharedBoxPort = runtimes.length > 1 ? sharedBoxPortError(boxPorts) : undefined;
+        if (sharedBoxPort && input.mode === "headless" && !input.agent) {
+          throw new InputValidationError(sharedBoxPort);
+        }
+        if (sharedBoxPort) {
+          renderStatus({ io: config.io, message: `Warning: ${sharedBoxPort}`, json });
+        }
         const sharedHookPort = runtimes.length > 1 ? sharedHookPortError(runtimes) : undefined;
         // Headless starts every agent at once; the Inspector starts them one by one on request.
         if (sharedHookPort && input.mode === "headless" && !input.agent) {
@@ -465,7 +478,7 @@ async function runRuntimeDev({
             config,
             runtime: runtimes[0]!,
             project,
-            options: { port: input.port, environment: getDevEnvVarsForRuntime },
+            options: { port: input.port, environment: getDevEnvVarsForRuntime, boxPorts },
             signal,
             json,
           });
@@ -474,7 +487,7 @@ async function runRuntimeDev({
 
         const assignedPorts =
           input.mode === "headless"
-            ? await resolveDevPorts(runtimes, input.port, config.checkPort, signal)
+            ? await resolveDevPorts(runtimes, input.port, config.checkPort, signal, boxPorts)
             : undefined;
         // Container warmup hooks on their own port get host ports that can't collide with a dev
         // port or each other, including agents the Inspector starts later.
@@ -495,12 +508,13 @@ async function runRuntimeDev({
               }
               return assignedPort;
             }
-            const { port } = await resolveDevPort(
-              runtime.protocol,
+            const { port } = await resolveRuntimeDevPort(
+              runtime,
               input.port,
               async (candidate, checkSignal) =>
                 !hookPorts.isReserved(candidate) && config.checkPort(candidate, checkSignal),
               signal,
+              boxPorts,
             );
             hookPorts.add(port);
             return port;
@@ -526,20 +540,15 @@ async function runRuntimeDev({
         }
 
         // On macOS the box refuses to start when another process listens on its agent's port.
-        const boxPorts = new Set(
-          runtimes
-            .filter(
-              (runtime) =>
-                runtime.build === "CodeZip" && runsInBox(isBoxProject(project.spec), runtime),
-            )
-            .map(({ protocol }) => boxWorkloadPort(protocol)),
+        const boxListeners = new Set(
+          [...boxPorts.values()].flatMap(({ ingress, workload }) => [ingress, workload]),
         );
         const uiPort = (
           await findFreePort(
             UI_DEFAULT_PORT,
             input.uiPort,
             async (candidate, checkSignal) =>
-              !boxPorts.has(candidate) && config.checkPort(candidate, checkSignal),
+              !boxListeners.has(candidate) && config.checkPort(candidate, checkSignal),
             signal,
           )
         ).port;
@@ -683,11 +692,18 @@ async function runWithoutUi({
   options: {
     port?: number;
     environment: (runtime: ProjectRuntime) => Promise<Record<string, string>>;
+    boxPorts?: BoxDevPorts;
   };
   signal: AbortSignal;
   json?: JsonRenderer;
 }): Promise<void> {
-  const devPort = await resolveDevPort(runtime.protocol, options.port, config.checkPort, signal);
+  const devPort = await resolveRuntimeDevPort(
+    runtime,
+    options.port,
+    config.checkPort,
+    signal,
+    options.boxPorts,
+  );
   if (devPort.port !== devPort.requestedPort) {
     renderStatus({
       io: config.io,
