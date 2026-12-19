@@ -3,7 +3,7 @@ import type {
   InvokeAgentRuntimeCommandStreamOutput,
   InvokeHarnessStreamOutput,
 } from "@aws-sdk/client-bedrock-agentcore";
-import { stringifyJson } from "../../../io/jsonText";
+import { reformatJson, stringifyJson } from "../../../io/jsonText";
 
 // The transcript reducer folds a harness invocation's stream events into a flat
 // list of display items. It is pure data-in/data-out (no React, no IO), so the
@@ -75,7 +75,7 @@ const NORMAL_STOP_REASONS = new Set(["end_turn", "tool_use", "tool_result"]);
 // display data, not something to validate.
 export function compactJson(text: string): string {
   try {
-    return JSON.stringify(JSON.parse(text));
+    return reformatJson(text);
   } catch {
     return text.trim();
   }

@@ -41,3 +41,45 @@ export function stringifyJson(value: unknown, space?: number): string {
     },
   );
 }
+
+// reformatJson re-indents JSON text the way JSON.stringify(JSON.parse(text), null, space)
+// would, but copies every number and string token verbatim. A parse round trip turns
+// integers above 2^53 into the nearest double, which silently changes ids in the views
+// that only meant to change whitespace. Throws on invalid JSON, like JSON.parse.
+export function reformatJson(text: string, space?: number): string {
+  JSON.parse(text);
+  const indent = space ? " ".repeat(space) : "";
+  let out = "";
+  let depth = 0;
+  const newline = () => (indent ? "\n" + indent.repeat(depth) : "");
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (ch === '"') {
+      let end = i + 1;
+      while (text[end] !== '"') end += text[end] === "\\" ? 2 : 1;
+      out += text.slice(i, end + 1);
+      i = end;
+    } else if (ch === "{" || ch === "[") {
+      const close = ch === "{" ? "}" : "]";
+      let next = i + 1;
+      while (/\s/.test(text[next]!)) next++;
+      if (text[next] === close) {
+        out += ch + close;
+        i = next;
+      } else {
+        depth++;
+        out += ch + newline();
+      }
+    } else if (ch === "}" || ch === "]") {
+      depth--;
+      out += newline() + ch;
+    } else if (ch === ",") {
+      out += "," + newline();
+    } else if (ch === ":") {
+      out += indent ? ": " : ":";
+    } else if (!/\s/.test(ch)) {
+      out += ch;
+    }
+  }
+  return out;
+}

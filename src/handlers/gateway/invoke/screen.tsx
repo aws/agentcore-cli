@@ -14,7 +14,7 @@ import { darkTheme, glyphs } from "../../../components/ui/_core.js";
 import { Divider } from "../../../components/ui/divider";
 import { Spinner } from "../../../components/ui/spinner";
 import { TextInput } from "../../../components/ui/text-input";
-import { classifyStreamingResponse } from "../../../io";
+import { classifyStreamingResponse, reformatJson } from "../../../io";
 import type { ScreenProps } from "../../types";
 import { coreOptsFromCtx } from "../../utils";
 import type { GatewayInvokeRequest, GatewayInvokeResponse } from "../types";
@@ -310,7 +310,7 @@ export function GatewayInvokeConsole({
 
       if (kind === "json") {
         try {
-          updateExchange({ pretty: JSON.stringify(JSON.parse(responseText), null, 2) });
+          updateExchange({ pretty: reformatJson(responseText, 2) });
         } catch {
           updateExchange({ note: "Invalid JSON response; showing raw text." });
         }
