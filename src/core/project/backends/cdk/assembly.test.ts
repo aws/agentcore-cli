@@ -49,6 +49,17 @@ async function writeTemplate(directory: string, resources: Record<string, unknow
 }
 
 describe("stackArtifactForTarget", () => {
+  test("rejects a customized CDK app that ignores target settings", async () => {
+    const directory = await assembly({ OldStack: stackArtifact("prod") });
+    const target = { name: "prod", region: "us-east-1", account: "123456789012" };
+    await expect(
+      stackArtifactForTarget(json, directory, "prod", { ...target, stackName: "corp-orders" }),
+    ).rejects.toThrow("synthesized 'OldStack'");
+    await expect(
+      stackArtifactForTarget(json, directory, "prod", { ...target, bootstrapQualifier: "corp" }),
+    ).rejects.toThrow("/cdk-bootstrap/corp/version");
+  });
+
   test("selects by the target tag instead of deriving a stack name", async () => {
     const directory = await assembly({ "nested/stack-id": stackArtifact("prod") });
 

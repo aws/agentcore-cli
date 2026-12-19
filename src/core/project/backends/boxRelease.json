@@ -7,6 +7,11 @@
       "asset": "box-cli-v0.3.3-aarch64-unknown-linux-gnu.tar.gz",
       "sha256": "98fbaab4a44e5568c8f29227c8a100a8b2df2b8c51566f919f6161423d8d3734"
     },
+    "linuxX64": {
+      "target": "x86_64-unknown-linux-gnu",
+      "asset": "box-cli-v0.3.3-x86_64-unknown-linux-gnu.tar.gz",
+      "sha256": "7255cf6131313601c06b6c68d97677f951895a42fb5114605873ef9ca0d08a69"
+    },
     "darwin": {
       "target": "aarch64-apple-darwin",
       "asset": "box-cli-v0.3.3-aarch64-apple-darwin.tar.gz",

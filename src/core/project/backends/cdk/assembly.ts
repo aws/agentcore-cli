@@ -4,6 +4,8 @@ import { z } from "zod";
 import { ProjectStateError } from "../../../../errors/errors";
 import type { ReadWriteJson } from "../../../../io";
 
+import type { AwsDeploymentTarget } from "../../../../projectSchemas/aws-targets";
+
 const TARGET_TAG = "agentcore:target-name";
 const STACK_ARTIFACT = "aws:cloudformation:stack";
 /** The resource CDK adds to every stack of its own accord, which no user asked for. */
@@ -24,6 +26,7 @@ const AssemblyManifestSchema = z.object({
             tags: z.record(z.string(), z.string()).optional(),
             templateFile: z.string().optional(),
             stackName: z.string().optional(),
+            bootstrapStackVersionSsmParameter: z.string().optional(),
           })
           .optional(),
       }),
@@ -77,6 +80,7 @@ export async function stackArtifactForTarget(
   json: ReadWriteJson,
   assemblyDirectory: string,
   target: string,
+  settings?: AwsDeploymentTarget,
 ): Promise<StackArtifact> {
   const manifestPath = join(assemblyDirectory, "manifest.json");
   if (!existsSync(manifestPath)) {
@@ -105,12 +109,29 @@ export async function stackArtifactForTarget(
   }
 
   const [id, artifact] = matches[0]!;
+  const stackName = artifact.properties?.stackName ?? id;
+  if (settings?.stackName && stackName !== settings.stackName) {
+    throw new ProjectStateError(
+      `Target '${target}' specifies stackName '${settings.stackName}', but agentcore/cdk synthesized '${stackName}'. ` +
+        "Pass the target's stackName as a physical Stack prop in agentcore/cdk/bin/cdk.ts.",
+    );
+  }
+  if (settings?.bootstrapQualifier) {
+    const parameter = artifact.properties?.bootstrapStackVersionSsmParameter;
+    const expected = `/cdk-bootstrap/${settings.bootstrapQualifier}/version`;
+    if (parameter !== expected) {
+      throw new ProjectStateError(
+        `Expected bootstrap version parameter '${expected}' for target '${target}', but the CDK app produced '${parameter ?? "(none)"}'. ` +
+          "Set the target's qualifier on the stack's DefaultStackSynthesizer in agentcore/cdk/bin/cdk.ts.",
+      );
+    }
+  }
   return {
     id,
     // Mirrors how CDK itself resolves a stack artifact's physical name
     // (`properties.stackName || artifactId`), so the name we hand CloudFormation
     // is the one the Toolkit would have used.
-    stackName: artifact.properties?.stackName ?? id,
+    stackName,
     templateFile: artifact.properties?.templateFile,
   };
 }

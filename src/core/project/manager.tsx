@@ -2261,7 +2261,7 @@ export class FsProjectManager implements ProjectManager {
       target,
       confirmTeardown: input.confirmTeardown,
       transactionSearch: input.transactionSearch,
-      skipBootstrap: input.skipBootstrap,
+      skipBootstrap: target.skipBootstrap || input.skipBootstrap,
       boxNetworks: boxed.networks,
       workloadBuilds,
       localWorkloads,
