@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -529,6 +529,16 @@ type ProjectManagerConfig = {
    */
   resolveAccount?: (region: string) => Promise<string>;
 };
+
+/**
+ * The home folder by its real path. Box shows the box `${{ home }}` by its real path, so a venv
+ * whose Python is named through a linked home folder (`/home/me -> /local/home/me`) cannot find
+ * its standard library inside the box.
+ */
+async function realHome(env: NodeJS.ProcessEnv): Promise<string> {
+  const home = env.HOME || homedir();
+  return realpath(home).catch(() => home);
+}
 
 /**
  * An implementation of {@link ProjectManager} that relies on the local file system to manage projects.
@@ -2558,7 +2568,7 @@ export class FsProjectManager implements ProjectManager {
       // Python in the user's own UV_PYTHON_INSTALL_DIR. A container image builds its own venv.
       const env =
         input && input.build === "CodeZip" && hasBoxProfile(input)
-          ? { ...process.env, ...boxUvSyncEnv(homedir()) }
+          ? { ...process.env, ...boxUvSyncEnv(await realHome(this.processEnv)) }
           : undefined;
       yield* this.run(["uv", "sync"], appDir, undefined, env);
     } else if (existsSync(join(appDir, "package.json"))) {
