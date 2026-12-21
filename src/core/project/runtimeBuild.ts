@@ -73,10 +73,12 @@ function codeZipRevertEdits(runtime: ProjectRuntime): string {
     .filter((field) => runtime[field] !== undefined)
     .map((field) => `"${field}"`);
   if (containerOnly.length > 0) edits.push(`remove ${containerOnly.join(", ")}`);
+  const language = entrypointLanguage(runtime);
   if (runtime.runtimeVersion === undefined) {
-    const latest = entrypointLanguage(runtime) === "Python" ? LATEST_PYTHON : LATEST_NODE;
+    const latest = language === "Node" ? LATEST_NODE : LATEST_PYTHON;
     edits.push(`add "runtimeVersion" (for example "${latest}")`);
   }
+  if (language === undefined) edits.push('add "entrypoint" (for example "main.py")');
   return edits.length <= 2
     ? edits.join(" and ")
     : `${edits.slice(0, -1).join(", ")}, and ${edits[edits.length - 1]}`;
@@ -137,12 +139,13 @@ export function syncRuntimeBuild(
 
   // entrypoint, from the manifest for the runtime's language. package.json
   // `main` only names the CodeZip bundle; a Container image decides its own.
+  // A container runtime without an entrypoint has no language to read.
   const language = entrypointLanguage(runtime);
   const pyproject = language === "Python" ? readPyproject(runtime, projectRoot) : undefined;
   const entrypoint =
     language === "Python"
       ? pythonEntrypoint(runtime, pyproject)
-      : next.build === "CodeZip"
+      : language === "Node" && next.build === "CodeZip"
         ? nodeEntrypoint(runtime, projectRoot, warnings)
         : undefined;
   if (entrypoint !== undefined && syncKeepsBoxEntrypoint(boxProject, runtime)) {
@@ -210,7 +213,12 @@ function hasDockerfile(dir: string): boolean {
   }
 }
 
-function entrypointLanguage(runtime: ProjectRuntime): Language {
+/**
+ * The language a runtime's entrypoint names. Undefined for a container runtime
+ * without one: its image decides what runs. CodeZip always has one.
+ */
+function entrypointLanguage(runtime: ProjectRuntime): Language | undefined {
+  if (runtime.entrypoint === undefined) return undefined;
   const [file = ""] = runtime.entrypoint.split(":");
   if (file.endsWith(".py")) return "Python";
   if (file.endsWith(".ts") || file.endsWith(".js")) return "Node";
@@ -637,7 +645,8 @@ function runtimeProblems(
     return problems;
   }
 
-  const [entrypoint = ""] = runtime.entrypoint.split(":");
+  // Only CodeZip runtimes get here, and the schema requires their entrypoint.
+  const [entrypoint = ""] = (runtime.entrypoint ?? "").split(":");
   const has = (file: string) => isFile(join(folder, file));
   if (entrypoint.endsWith(".py")) {
     if (findManifest("pyproject.toml", runtime, projectRoot) === undefined) {

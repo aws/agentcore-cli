@@ -81,7 +81,8 @@ export function assertBoxRuntimesHaveBoxVersion(spec: ProjectSpec): void {
 export function assertBoxCodeZipRuntimesStartBox(spec: ProjectSpec): void {
   for (const runtime of spec.runtimes) {
     if (runtime.build !== "CodeZip" || !runsInBox(isBoxProject(spec), runtime)) continue;
-    const [file = ""] = runtime.entrypoint.split(":");
+    // The schema requires an entrypoint for CodeZip, the only build that gets here.
+    const [file = ""] = (runtime.entrypoint ?? "").split(":");
     if (file === BOX_CODEZIP_ENTRYPOINT) continue;
     throw new ProjectStateError(
       `runtime "${runtime.name}" runs its agent in a box (it has box.version in agentcore.json), ` +
