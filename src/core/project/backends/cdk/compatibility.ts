@@ -15,6 +15,7 @@ export type CdkFeature =
   | "ContainerLocal"
   | "Runtime containerUri"
   | "Runtime cpuConfigurations"
+  | "Runtime without entrypoint"
   | "merchant payment credentials (Stripe, PayPal, Amazon Pay)"
   | "AwsBilling payment connectors";
 
@@ -23,6 +24,7 @@ export const CDK_FEATURE_RELEASES: Record<CdkFeature, string> = {
   ContainerLocal: "1.2.0",
   "Runtime containerUri": "1.3.0",
   "Runtime cpuConfigurations": "1.7.0",
+  "Runtime without entrypoint": "1.8.0",
   "merchant payment credentials (Stripe, PayPal, Amazon Pay)": "1.4.0",
   "AwsBilling payment connectors": "1.4.0",
 };
@@ -73,6 +75,16 @@ function probe() {
       });
       return Boolean(parsed?.success && parsed.data.containerUri === containerUri);
     },
+    // Older Runtime schemas require an entrypoint on every runtime.
+    "Runtime without entrypoint": () =>
+      Boolean(
+        cdk.AgentEnvSpecSchema?.safeParse({
+          name: "compatibility_probe",
+          build: "Container",
+          codeLocation: "app/compatibility_probe",
+          dockerfile: "Dockerfile",
+        }).success,
+      ),
     "merchant payment credentials (Stripe, PayPal, Amazon Pay)": () =>
       ["Stripe", "PayPal", "AmazonPay"].every(
         (provider) => cdk.PaymentProviderSchema?.safeParse(provider).success,
@@ -123,6 +135,9 @@ export function cdkFeaturesFor(
       : []),
     ...(spec?.runtimes?.some((r) => (r.cpuConfigurations?.length ?? 0) > 0)
       ? (["Runtime cpuConfigurations"] as const)
+      : []),
+    ...(spec?.runtimes?.some((runtime) => runtime.entrypoint === undefined)
+      ? (["Runtime without entrypoint"] as const)
       : []),
     ...(spec?.credentials.some(
       (credential) =>

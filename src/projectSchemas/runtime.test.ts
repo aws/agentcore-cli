@@ -29,6 +29,37 @@ const networkConfig = {
   subnets: ["subnet-0123456789abcdef0"],
   securityGroups: ["sg-0123456789abcdef0"],
 };
+describe("runtime entrypoint", () => {
+  const { entrypoint: _codeZipEntrypoint, ...codeZipWithout } = codeZipAgent;
+  const { entrypoint: _containerEntrypoint, ...containerWithout } = containerAgent;
+  const { entrypoint: _prebuiltEntrypoint, ...prebuiltWithout } = prebuiltAgent;
+
+  it.each([
+    ["Container", containerWithout],
+    ["ContainerLocal", { ...containerWithout, build: "ContainerLocal" }],
+    ["Container with containerUri", prebuiltWithout],
+  ])("accepts a %s runtime without an entrypoint", (_label, spec) => {
+    expect(ProjectRuntimeSchema.safeParse(spec).success).toBe(true);
+  });
+
+  it("requires an entrypoint for a CodeZip runtime, with the same message as the CDK", () => {
+    const result = ProjectRuntimeSchema.safeParse(codeZipWithout);
+    expect(result.success).toBe(false);
+    expect(result.error?.issues).toContainEqual(
+      expect.objectContaining({
+        path: ["entrypoint"],
+        message: "entrypoint is required for CodeZip builds",
+      }),
+    );
+  });
+
+  it("still validates an entrypoint a container sets", () => {
+    expect(
+      ProjectRuntimeSchema.safeParse({ ...containerAgent, entrypoint: "App.java" }).success,
+    ).toBe(false);
+  });
+});
+
 describe("runtime custom validation", () => {
   it("validates Dockerfile paths through the shared guard", () => {
     expect(isValidDockerfilePath(".docker/Dockerfile")).toBe(true);

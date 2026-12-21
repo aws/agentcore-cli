@@ -369,8 +369,32 @@ export function formatTemplateParameterHelp(options?: { includeEmpty?: boolean }
   ].join("\n");
 }
 
+/** The builds a container template can use: CodeBuild (its default) or a local Docker build. */
+export const CONTAINER_TEMPLATE_BUILDS = ["Container", "ContainerLocal"] as const;
+export type ContainerTemplateBuild = (typeof CONTAINER_TEMPLATE_BUILDS)[number];
+
+/**
+ * Whether `create --build-config` applies to a template: one that builds a container image and is
+ * not a box template. A box container template's box setup (its profile, gateway, and staged box
+ * release) is built only for a CodeBuild container, so it keeps its Container build.
+ */
+export const isContainerTemplate = (template: TemplateName): boolean =>
+  template !== EMPTY_TEMPLATE_NAME &&
+  RUNTIME_TEMPLATE_SHORTCUTS[template].build === "Container" &&
+  !RUNTIME_TEMPLATE_SHORTCUTS[template].box;
+
+/** The error for `--build-config` on a template that does not build a container image. */
+export function buildConfigNeedsContainerTemplateMessage(): string {
+  return (
+    "--build-config needs a container template: " +
+    `${RUNTIME_TEMPLATE_SHORTCUT_NAMES.filter(isContainerTemplate).join(", ")}.`
+  );
+}
+
 type RuntimeTemplateOverrides = {
   runtimeName?: string;
+  /** Replaces a container template's build: ContainerLocal builds the same image with local Docker. */
+  build?: ContainerTemplateBuild;
   modelProvider?: ModelProvider;
   modelId?: string;
   apiKey?: string;
@@ -382,6 +406,9 @@ export function resolveRuntimeTemplateShortcut(
   overrides?: RuntimeTemplateOverrides,
 ): ScaffoldRuntimeInput {
   const template: RuntimeTemplateShortcut = RUNTIME_TEMPLATE_SHORTCUTS[name];
+  if (overrides?.build !== undefined && !isContainerTemplate(name)) {
+    throw new InputValidationError(buildConfigNeedsContainerTemplateMessage());
+  }
   const runtimeName = overrides?.runtimeName ?? template.runtimeName;
   const profile: RuntimeTemplateProfile | undefined = template.supportsModelProviderOverride
     ? { ...template.profile, modelProviderOverride: true }
@@ -389,7 +416,7 @@ export function resolveRuntimeTemplateShortcut(
 
   const input = {
     runtimeName,
-    build: template.build,
+    build: overrides?.build ?? template.build,
     language: template.language,
     framework: template.framework,
     protocol: template.protocol,

@@ -32,9 +32,22 @@ export const AwsAccountIdSchema = z
 
 export const AwsDeploymentTargetSchema = z.object({
   name: DeploymentTargetNameSchema,
+  skipBootstrap: z.boolean().optional(),
   description: z.string().max(256).optional(),
   account: AwsAccountIdSchema,
   region: AgentCoreRegionSchema,
+  stackName: z
+    .string()
+    .max(128)
+    .regex(/^[A-Za-z][A-Za-z0-9-]*$/, "Invalid CloudFormation stack name")
+    .optional(),
+  bootstrapQualifier: z
+    .string()
+    .regex(
+      /^[a-z0-9-]{1,10}$/,
+      "CDK bootstrap qualifier must be 1 to 10 characters using only lowercase letters, digits, or hyphens",
+    )
+    .optional(),
 });
 
 export type AwsDeploymentTarget = z.infer<typeof AwsDeploymentTargetSchema>;

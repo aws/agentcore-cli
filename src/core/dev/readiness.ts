@@ -89,7 +89,7 @@ const PYTHON_CODEZIP_HOOK_PORT_HINT =
 
 /** dev runs these with `uvicorn --reload` instead of the agent's own `app.run()`. */
 function isPythonHttpCodeZip(runtime: ProjectRuntime): boolean {
-  const file = runtime.entrypoint.split(":")[0] ?? "";
+  const file = runtime.entrypoint?.split(":")[0] ?? "";
   return (runtime.protocol ?? "HTTP") === "HTTP" && file.endsWith(".py");
 }
 

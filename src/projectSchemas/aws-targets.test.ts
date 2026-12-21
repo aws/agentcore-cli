@@ -15,6 +15,19 @@ const target = {
 } as const;
 
 describe("AWS deployment targets", () => {
+  test("keeps a target's external bootstrap choice and rejects a string in its place", () => {
+    const target = {
+      name: "prod",
+      account: "111122223333",
+      region: "us-east-1",
+      skipBootstrap: true,
+    };
+    expect(AwsDeploymentTargetsSchema.parse([target])).toEqual([target]);
+    expect(
+      AwsDeploymentTargetsSchema.safeParse([{ ...target, skipBootstrap: "false" }]).success,
+    ).toBe(false);
+  });
+
   test("accepts the scaffolded target shape", () => {
     expect(AwsDeploymentTargetSchema.parse(target)).toEqual(target);
     expect(AwsDeploymentTargetsSchema.parse([target])).toEqual([target]);
@@ -72,4 +85,25 @@ describe("AWS deployment targets", () => {
       "Duplicate deployment target name (ignoring case): default",
     );
   });
+});
+
+test("keeps target-specific CDK settings and rejects invalid physical names and qualifiers", () => {
+  const target = {
+    name: "prod",
+    account: "111122223333",
+    region: "us-east-1",
+    stackName: "corp-orders-prod",
+    bootstrapQualifier: "corp-12345",
+  };
+  expect(AwsDeploymentTargetsSchema.parse([target])).toEqual([target]);
+  for (const invalid of [
+    { stackName: "1orders" },
+    { stackName: "a".repeat(129) },
+    { bootstrapQualifier: "" },
+    { bootstrapQualifier: "corp-123456" },
+    { bootstrapQualifier: "Corp-123" },
+    { bootstrapQualifier: "corp_123" },
+  ]) {
+    expect(AwsDeploymentTargetsSchema.safeParse([{ ...target, ...invalid }]).success).toBe(false);
+  }
 });

@@ -146,6 +146,13 @@ jobs:
           BUILD: ${{ matrix.name == 'macOS' && 'darwin' || matrix.name == 'Linux' && 'linuxX64' || 'linux' }}
         run: |
           PIN=src/core/project/backends/boxRelease.json
+          # The pin comes from the ref under test, which may predate this runner's build (the canary
+          # tests the latest npm release against this workflow). With no pin for it, skip: the Box
+          # tests skip on a runner with no box on PATH. Say so, as jq -e would fail with no output.
+          if ! jq -e ".box.${BUILD}.asset" "$PIN" > /dev/null; then
+            echo "::notice::no .box.${BUILD} pin in $PIN at this ref; skipping box install"
+            exit 0
+          fi
           REPO=$(jq -er .box.repo "$PIN")
           # A build may name its own release, for a release whose build of this machine is broken.
           VER=$(jq -er ".box.${BUILD}.version // .box.version" "$PIN")

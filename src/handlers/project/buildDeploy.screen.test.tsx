@@ -242,6 +242,20 @@ describe("project build screen", () => {
 });
 
 describe("project deploy screen", () => {
+  test("uses the selected target's external bootstrap policy", async () => {
+    const { backend, deploys } = fakeBackend();
+    const core = new TestCoreClient({ backends: { CDK: backend } });
+    const root = await inProject(core);
+    await writeFile(
+      join(root, "agentcore", "aws-targets.json"),
+      JSON.stringify([{ ...STAGING, name: "default", skipBootstrap: true }]),
+    );
+    const r = renderScreen("/agentcore/deploy", { core });
+    await waitForText(r.lastFrame, "✔ deployed project 'orders' to target 'default'");
+    expect(deploys[0]?.input.skipBootstrap).toBe(true);
+    r.unmount();
+  });
+
   test("a translated v0 project hands the selected target to the deploy command", async () => {
     const core = new TestCoreClient();
     const project = {
