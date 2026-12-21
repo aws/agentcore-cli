@@ -115,6 +115,7 @@ export async function cleanupRetainedVpcs(
         await ec2.send(new DeleteRouteTableCommand({ RouteTableId: table.RouteTableId }));
       }
       await ec2.send(new DeleteVpcCommand({ VpcId: vpcId }));
+      logger.info(`deleted retained VPC ${vpcId} of '${stackName}'`);
     } catch (error) {
       logger.warn(
         `failed to delete retained VPC ${vpcId} of '${stackName}': ${
@@ -137,16 +138,25 @@ async function stackExists(cfn: CloudFormationClient, stackName: string): Promis
   }
 }
 
-logger.info(`starting cleanup in ${region} for stacks prefixed with '${stackPrefix}'`);
-const cfn = new CloudFormationClient({ region, maxAttempts: 6 });
-try {
-  await cleanupStaleStacks(cfn);
-  logger.info(`cleanup finished`);
-} catch (error) {
-  logger.error(`cleanup failed: ${error instanceof Error ? error.message : String(error)}`);
-}
-try {
-  await cleanupRetainedVpcs(new EC2Client({ region, maxAttempts: 6 }), cfn);
-} catch (error) {
-  logger.error(`VPC cleanup failed: ${error instanceof Error ? error.message : String(error)}`);
+/**
+ * Vitest's global setup: sweeps stale e2e stacks and the VPCs they retained once per run, before
+ * any test file starts. As a `setupFiles` entry it ran in each test file's worker, so the sweeps ran
+ * concurrently, were throttled (`Rate exceeded`), and tried each VPC several times. A failed sweep
+ * never fails the run; a later run picks up what it left.
+ */
+export default async function setup(): Promise<void> {
+  logger.info(`starting cleanup in ${region} for stacks prefixed with '${stackPrefix}'`);
+  const cfn = new CloudFormationClient({ region, maxAttempts: 6 });
+  try {
+    await cleanupStaleStacks(cfn);
+    logger.info(`cleanup finished`);
+  } catch (error) {
+    logger.error(`cleanup failed: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  try {
+    await cleanupRetainedVpcs(new EC2Client({ region, maxAttempts: 6 }), cfn);
+    logger.info(`VPC cleanup finished`);
+  } catch (error) {
+    logger.error(`VPC cleanup failed: ${error instanceof Error ? error.message : String(error)}`);
+  }
 }
