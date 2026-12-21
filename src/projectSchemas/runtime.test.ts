@@ -1,10 +1,12 @@
 import { describe, expect, it } from "bun:test";
 import {
+  A2A_REQUEST_HEADERS,
   ProjectRuntimeSchema,
   LifecycleConfigurationSchema,
   checkAllowlistHeader,
   isReservedBuildArgKey,
   isValidDockerfilePath,
+  withProtocolRequestHeaders,
 } from "./runtime";
 const codeZipAgent = {
   name: "agent",
@@ -48,6 +50,25 @@ describe("runtime custom validation", () => {
     expect(checkAllowlistHeader("x-amz-security-token")).not.toBeNull();
     expect(checkAllowlistHeader("x-amzn-trace-id")).not.toBeNull();
     expect(checkAllowlistHeader("X-Amzn-Bedrock-AgentCore-Runtime-Custom-Tenant")).toBeNull();
+  });
+  it("allowlists the A2A protocol headers for A2A runtimes only", () => {
+    expect(withProtocolRequestHeaders("A2A", undefined)).toEqual(["A2A-Version", "A2A-Extensions"]);
+    expect(withProtocolRequestHeaders("A2A", ["X-Tenant"])).toEqual([
+      "X-Tenant",
+      "A2A-Version",
+      "A2A-Extensions",
+    ]);
+    // Headers the user already allowlisted are kept as written, not added twice.
+    expect(withProtocolRequestHeaders("A2A", ["a2a-version", "X-Tenant"])).toEqual([
+      "a2a-version",
+      "X-Tenant",
+      "A2A-Extensions",
+    ]);
+    for (const protocol of ["HTTP", "MCP", "AGUI", undefined] as const) {
+      expect(withProtocolRequestHeaders(protocol, undefined)).toBeUndefined();
+      expect(withProtocolRequestHeaders(protocol, ["X-Tenant"])).toEqual(["X-Tenant"]);
+    }
+    for (const header of A2A_REQUEST_HEADERS) expect(checkAllowlistHeader(header)).toBeNull();
   });
   it("requires lifecycle idle timeout not to exceed maximum lifetime", () => {
     expect(

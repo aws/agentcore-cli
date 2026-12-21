@@ -159,6 +159,11 @@ Add `bedrock-agentcore[a2a] ~= 1.24.0` (the version line with `serve_a2a`) and
 `agentcore dev` sets `A2A_PORT` when it needs a local port other than the
 deployed service-contract default of 9000; `serve_a2a` reads it automatically.
 
+AgentCore forwards only allowlisted request headers to your server, so the CLI
+puts the A2A protocol headers (`A2A-Version` and `A2A-Extensions`) in this
+runtime's `requestHeaderAllowlist` in `agentcore.json`. Keep them there, or your
+server never receives them.
+
 Full contract: https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-a2a-protocol-contract.html
 {{/if}}
 {{#if (eq protocol "AGUI")}}

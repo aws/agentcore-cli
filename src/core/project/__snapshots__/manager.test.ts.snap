@@ -193,6 +193,10 @@ exports[`FsProjectManager.create snapshots the Strands A2A project manifest and 
       "modelProvider": "Bedrock",
       "name": "a2a_python_strands",
       "protocol": "A2A",
+      "requestHeaderAllowlist": [
+        "A2A-Version",
+        "A2A-Extensions",
+      ],
       "runtimeVersion": "PYTHON_3_14",
     },
   ],
