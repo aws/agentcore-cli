@@ -921,7 +921,13 @@ const PRIVATE_VPC_TEMPLATES = [
   return runtime;
 });
 
-describe.skipIf(!BOX_ON_PATH)(
+// In CI they run on the Linux x86-64 runner only. What they check happens on AgentCore Runtime, not
+// on the runner, and every runner deploys to one account and region: on all three runners with box,
+// a run would hold 6 private VPCs at once, over an account's default quota of 5 per region.
+const PRIVATE_VPC_RUNNER =
+  process.env.CI !== "true" || (process.platform === "linux" && process.arch === "x64");
+
+describe.skipIf(!BOX_ON_PATH || !PRIVATE_VPC_RUNNER)(
   "private-VPC containment on AgentCore Runtime for the Strands Box templates",
   { tags: [TAGS.BOX, TAGS.PRIVATE_VPC] },
   () => {
