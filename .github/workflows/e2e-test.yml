@@ -146,6 +146,12 @@ jobs:
           BUILD: ${{ matrix.name == 'macOS' && 'darwin' || matrix.name == 'Linux' && 'linuxX64' || 'linux' }}
         run: |
           PIN=src/core/project/backends/boxRelease.json
+          # The canary checks out a released tag. A release from before the Linux x86-64 pin has no
+          # box for this runner, so the Box tests skip there, as they did before the pin.
+          if [[ "$BUILD" == linuxX64 ]] && ! jq -e '.box | has("linuxX64")' "$PIN" > /dev/null; then
+            echo "::notice::$PIN at this ref pins no Linux x86-64 box, so the Box tests skip"
+            exit 0
+          fi
           REPO=$(jq -er .box.repo "$PIN")
           # A build may name its own release, for a release whose build of this machine is broken.
           VER=$(jq -er ".box.${BUILD}.version // .box.version" "$PIN")
