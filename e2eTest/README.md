@@ -63,15 +63,16 @@ they run on the macOS, Linux arm64 and Linux x86-64 runners:
 bun run test:e2e -- --tagsFilter='box-egress'
 ```
 
-The `box` tests also deploy one project with `agentcore create --containment private-vpc`, whose
-runtime runs in a private VPC with no internet path. Its stack retains the VPC when it goes,
-because AgentCore keeps the runtime's network interfaces for up to 8 hours, so each run leaves one
-VPC behind for that long. The e2e setup deletes each such VPC, by its `agentcore:secure-vpc` tag,
+The `box` tests also deploy two projects with `agentcore create --containment private-vpc`, one of
+`agent-python-strands-box` and one of `agent-python-strands-box-container`, whose runtimes run in
+a private VPC with no internet path. Each stack retains its VPC when it goes, because AgentCore
+keeps the runtime's network interfaces for up to 8 hours, so each run leaves two VPCs behind for
+that long. The e2e setup deletes each such VPC, by its `agentcore:secure-vpc` tag,
 once its stack is gone and no network interface remains in it. That needs `ec2:Describe*`,
 `ec2:DeleteVpc`, `ec2:DeleteSubnet`, `ec2:DeleteSecurityGroup`, `ec2:DeleteRouteTable` and
 `ec2:DeleteVpcEndpoints`; without them the setup logs a warning and the VPCs stay. An account
-allows 5 VPCs per region by default, and each run in the 8 hours takes one, so raise that quota
-where the suite runs often. To run only that test:
+allows 5 VPCs per region by default, and each run in the 8 hours takes two, so raise that quota
+where the suite runs often. To run only those tests:
 
 ```sh
 bun run test:e2e -- --tagsFilter='private-vpc'

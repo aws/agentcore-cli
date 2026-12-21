@@ -908,22 +908,31 @@ describe.skipIf(!BOX_ON_PATH)(
 // no internet path: no internet gateway and no NAT gateway, only interface endpoints. The agent
 // still answers, which proves its model calls reach Bedrock through the Box gateway's endpoint,
 // and it recalls a fact within a session, which proves its Memory calls reach the AgentCore data
-// plane through the VPC's endpoint. The L3 retains the VPC when the stack goes, because AgentCore
+// plane through the VPC's endpoint. It runs for the CodeZip template and the container one, whose
+// image CodeBuild builds and the runtime pulls from ECR. A project holds one private-VPC runtime,
+// so each is a project of its own. The L3 retains each VPC when the stack goes, because AgentCore
 // keeps the runtime's network interfaces for up to 8 hours; e2eTest/setup.ts deletes it later.
+const PRIVATE_VPC_TEMPLATES = [
+  "agent-python-strands-box",
+  "agent-python-strands-box-container",
+].map((template) => {
+  const runtime = BOX_TEMPLATES.find((t) => t.template === template);
+  if (!runtime) throw new Error(`BOX_TEMPLATES lacks the ${template} case`);
+  return runtime;
+});
+
 describe.skipIf(!BOX_ON_PATH)(
-  "private-VPC containment on AgentCore Runtime for a Strands Box template",
+  "private-VPC containment on AgentCore Runtime for the Strands Box templates",
   { tags: [TAGS.BOX, TAGS.PRIVATE_VPC] },
   () => {
     const cli = new CliRunner();
-    const strands = BOX_TEMPLATES.find((t) => t.template === "agent-python-strands-box");
-    if (!strands) throw new Error("BOX_TEMPLATES lacks the strands box case");
 
-    test.concurrent(
-      "a private-VPC runtime has no internet path and still reaches its model and Memory",
+    test.concurrent.each(PRIVATE_VPC_TEMPLATES)(
+      "$name: a private-VPC runtime has no internet path and still reaches its model and Memory",
       { timeout: DEPLOY_TEST_TIMEOUT },
-      async () => {
+      async (runtime) => {
         const projectDir = await createTemplateProject(cli, {
-          ...strands,
+          ...runtime,
           createFlags: ["--containment", "private-vpc"],
         });
         const spec = JSON.parse(
@@ -940,7 +949,7 @@ describe.skipIf(!BOX_ON_PATH)(
           expect(types).not.toContain("AWS::EC2::NatGateway");
           expect(types).not.toContain("AWS::EC2::EgressOnlyInternetGateway");
 
-          const session = getSessionId("box-vpc");
+          const session = getSessionId(`${runtime.name}-vpc`);
           await ask(
             cli,
             projectDir,
