@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { cp, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import z from "zod";
 import { E2E_PREFIX, TAGS } from "../constants";
 import { CliRunner, parseResult, type RunResult } from "../helpers/run";
@@ -30,6 +30,14 @@ type RuntimeTemplateTestCase = {
    * concurrent Runtime tests skip it; the sequential dev tests below cover it.
    */
   box?: boolean;
+  /**
+   * What of the agent's telemetry the test checks in CloudWatch after the deployed invoke
+   * (assertTelemetry): `"none"` for a template that sends none (the TypeScript templates have no
+   * OpenTelemetry SDK, and the FastMCP server sends no log records), and for a Box template whose
+   * agent makes no outbound call `"no-policy-records"`, since box then records no policy decision.
+   * Every check otherwise.
+   */
+  telemetry?: "none" | "no-policy-records";
 };
 
 const MCP_INITIALIZE_PAYLOAD = {
@@ -129,18 +137,21 @@ const RUNTIME_TEMPLATES: RuntimeTemplateTestCase[] = [
   },
   {
     name: "agent_ts_strands",
+    telemetry: "none" as const,
     template: "agent-typescript-strands",
     protocol: "HTTP" as const,
     payload: { prompt: "Reply with a short greeting." },
   },
   {
     name: "agent_ts_vercel",
+    telemetry: "none" as const,
     template: "agent-typescript-vercel",
     protocol: "HTTP" as const,
     payload: { prompt: "Reply with a short greeting." },
   },
   {
     name: "mcp_python_fastmcp",
+    telemetry: "none" as const,
     template: "mcp-python-fastmcp",
     protocol: "MCP" as const,
     payload: MCP_INITIALIZE_PAYLOAD,
@@ -167,6 +178,7 @@ const RUNTIME_TEMPLATES: RuntimeTemplateTestCase[] = [
 const BOX_TEMPLATES: RuntimeTemplateTestCase[] = [
   {
     name: "agent_python_minimal_box",
+    telemetry: "no-policy-records" as const,
     template: "agent-python-minimal-box",
     protocol: "HTTP" as const,
     payload: { prompt: "Reply with a short greeting." },
@@ -221,6 +233,15 @@ const LocalRuntimeInvokeResponseSchema = RuntimeInvokeResponseSchema.extend({
 });
 const DeployResponseSchema = z.object({ message: z.string() });
 const JsonObjectSchema = z.record(z.string(), z.unknown());
+const TracesSchema = z.object({
+  traces: z.array(
+    z.object({
+      traceId: z.string(),
+      sessionId: z.string().optional(),
+      spanCount: z.union([z.string(), z.number()]).optional(),
+    }),
+  ),
+});
 const McpResponseSchema = z.object({
   jsonrpc: z.literal("2.0"),
   id: z.unknown(),
@@ -286,10 +307,12 @@ describe(
           TIMEOUT_MS.PROJECT_DEV +
           2 * TIMEOUT_MS.PROJECT_INVOKE +
           2 * TIMEOUT_MS.PROJECT_DEPLOY +
-          TIMEOUT_MS.PROJECT_REMOVE,
+          TIMEOUT_MS.PROJECT_REMOVE +
+          TELEMETRY_TIMEOUT,
       },
       async (runtime) => {
         const projectDir = await createTemplateProject(cli, runtime);
+        const session = getSessionId(runtime.name);
         let scenarioCompleted = false;
         try {
           if (!runtime.skipDev) {
@@ -315,7 +338,7 @@ describe(
                 "--runtime",
                 CREATED_RUNTIME_NAME,
                 "--session-id",
-                getSessionId(runtime.name),
+                session,
                 "--payload",
                 JSON.stringify(runtime.payload),
                 "--json",
@@ -333,6 +356,12 @@ describe(
             assertProtocolResponse(runtime, response.body);
           }
           if (runtime.box) await assertRunsInBox(cli, projectDir);
+          if (runtime.telemetry !== "none") {
+            await assertTelemetry(cli, projectDir, session, {
+              box: Boolean(runtime.box),
+              policyRecords: runtime.telemetry !== "no-policy-records",
+            });
+          }
 
           const removed = parseResult(
             OperationSchema,
@@ -398,10 +427,12 @@ describe.skipIf(!BOX_ON_PATH)(
           2 * BOX_TEMPLATES.length * (TIMEOUT_MS.PROJECT_DEV + TIMEOUT_MS.PROJECT_INVOKE) +
           2 * TIMEOUT_MS.PROJECT_INVOKE +
           3 * TIMEOUT_MS.PROJECT_DEPLOY +
-          TIMEOUT_MS.PROJECT_REMOVE,
+          TIMEOUT_MS.PROJECT_REMOVE +
+          TELEMETRY_TIMEOUT,
       },
       async (runtime) => {
         const projectDir = await createTemplateProject(cli, runtime);
+        const session = getSessionId(runtime.name);
         const withDev = fullFlow(runtime);
         let scenarioCompleted = false;
         try {
@@ -425,7 +456,7 @@ describe.skipIf(!BOX_ON_PATH)(
                 "--runtime",
                 CREATED_RUNTIME_NAME,
                 "--session-id",
-                getSessionId(runtime.name),
+                session,
                 "--payload",
                 JSON.stringify(runtime.payload),
                 "--json",
@@ -444,6 +475,10 @@ describe.skipIf(!BOX_ON_PATH)(
           }
 
           await assertRunsInBox(cli, projectDir);
+          await assertTelemetry(cli, projectDir, session, {
+            box: true,
+            policyRecords: runtime.telemetry !== "no-policy-records",
+          });
 
           // Dev again after build and deploy: they leave state (box's profile bindings, the
           // Runtime profile, .box-dist) that dev must still run beside.
@@ -1440,6 +1475,128 @@ async function assertRunsInBox(
   expect(errors.exitCode).toBe(0);
   expect(errors.stdout).not.toMatch(/ERROR|blocked by egress control|AccessDenied/);
 }
+
+/**
+ * Checks that the deployed agent's telemetry reached CloudWatch after an invoke in `session`: its
+ * OpenTelemetry log records under the runtime's resource in the runtime's log group, and the
+ * invoke's trace, found by its session (`agentcore traces runtime list`), with the agent's spans.
+ * With `box`, also box's policy records for the agent's calls, in the log group and in that trace
+ * (unless `policyRecords` is false, for an agent that makes no call, of which box records nothing).
+ * Box sends them to CloudWatch (`[telemetry.agentcore]`, `[telemetry.agentcore_traces]`). Box's
+ * own start makes a trace of its own, with box's records only, so the trace is picked by session.
+ */
+async function assertTelemetry(
+  cli: CliRunner,
+  projectDir: string,
+  session: string,
+  { box, policyRecords = box }: { box: boolean; policyRecords?: boolean },
+): Promise<void> {
+  // The resource of the agent's spans and logs, which the Runtime names after the runtime.
+  const service = `${basename(projectDir)}_default_${CREATED_RUNTIME_NAME}.DEFAULT`;
+  const logs = (query: string) =>
+    cli.run(
+      ["logs", "runtime", "--name", CREATED_RUNTIME_NAME, "--since", "30m", "--query", query],
+      projectDir,
+    );
+  await retry(
+    async () => {
+      const found = await logs(`"${service}"`);
+      expect(found.exitCode).toBe(0);
+      expect(found.stdout).toMatch(/"resource"/);
+      expect(found.stdout).toContain(service);
+    },
+    5 * 60 * 1000,
+    20 * 1000,
+  );
+  if (box && policyRecords) {
+    await retry(
+      async () => {
+        const found = await logs('"strands.box.policy.verdict"');
+        expect(found.exitCode).toBe(0);
+        expect(found.stdout).toContain("strands.box.policy.verdict");
+      },
+      5 * 60 * 1000,
+      20 * 1000,
+    );
+  }
+  // The trace is listed as soon as one of its spans is indexed, and its other spans, from the
+  // agent's exporter and box's, can come later. So list, download and check in one retry: a trace
+  // that is visible but not yet complete, or not yet queryable by `get`, is tried again.
+  const output = join(projectDir, "trace.json");
+  await retry(
+    async () => {
+      const list = await cli.run(
+        [
+          "traces",
+          "runtime",
+          "list",
+          "--name",
+          CREATED_RUNTIME_NAME,
+          "--since",
+          "30m",
+          // Box starts traces of its own on the runtime; keep the invoke's in the list.
+          "--limit",
+          "100",
+          "--json",
+        ],
+        projectDir,
+      );
+      const listed = parseResult(TracesSchema, list);
+      const trace = listed.traces.find((t) => t.sessionId === session);
+      if (!trace) {
+        throw new Error(`no trace of session ${session} yet:\n${list.stdout}\n${list.stderr}`);
+      }
+      const got = await cli.run(
+        [
+          "traces",
+          "runtime",
+          "get",
+          trace.traceId,
+          "--name",
+          CREATED_RUNTIME_NAME,
+          "--since",
+          "30m",
+          "--output",
+          output,
+          "--json",
+        ],
+        projectDir,
+      );
+      if (got.exitCode !== 0) {
+        throw new Error(`traces get ${trace.traceId} failed:\n${got.stdout}\n${got.stderr}`);
+      }
+      const records = (
+        JSON.parse(await readFile(output, "utf8")) as { "@message"?: unknown }[]
+      ).map((record) => JSON.stringify(record["@message"] ?? record));
+      if (!records.some((record) => record.includes(service))) {
+        throw new Error(
+          `trace ${trace.traceId} has none of the agent's spans (${service}) yet, of ` +
+            `${records.length} records`,
+        );
+      }
+      // Box sends its policy records into the trace of the call they decide, under its own
+      // service (box 0.3.2 or later sends them to the runtime's log group). Box stamps
+      // strands.box.* attributes on the agent's records too, so a match on those proves nothing.
+      if (box && policyRecords && !records.some((record) => record.includes(BOX_SERVICE))) {
+        throw new Error(
+          `trace ${trace.traceId} has none of box's records (${BOX_SERVICE}) yet, of ` +
+            `${records.length} records`,
+        );
+      }
+    },
+    10 * 60 * 1000,
+    30 * 1000,
+  );
+}
+
+/** The `service.name` of box's own telemetry, which marks a record that box itself sent. */
+const BOX_SERVICE = '"service.name":"strands-box"';
+
+/**
+ * How long assertTelemetry may wait for CloudWatch, for the timeouts of the tests that call it:
+ * its three retries' deadlines (5, 5 and 10 minutes) and the last attempt of each.
+ */
+const TELEMETRY_TIMEOUT = 25 * 60 * 1000;
 
 /** Deploys `projectDir`, runs `scenario`, and tears the stack down even when a step fails. */
 async function deployed(
