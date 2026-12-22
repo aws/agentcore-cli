@@ -1108,6 +1108,43 @@ describe("project create wizard", () => {
     r.unmount();
   }, 10000);
 
+  test("template flow: the box container template in a private VPC builds its image locally", async () => {
+    const { path: directory, cleanup } = await inTempDirectory();
+    cleanups.push(cleanup);
+    const core = new TestCoreClient();
+    const inputs = spyOnCreate(core);
+    const r = renderScreen("/agentcore/create", { core });
+
+    await waitForText(r.lastFrame, "name your project");
+    await r.write("VpcLocal");
+    await r.press("return");
+    await waitForText(r.lastFrame, "what kind of agent to start with?");
+    await r.press("down"); // code-based
+    await r.press("return");
+    await selectTemplate(r, "agent-python-strands-box-container");
+    await waitForText(r.lastFrame, "● agent-python-strands-box-container");
+    await r.press("return");
+    await waitForText(r.lastFrame, "choose a model provider");
+    await r.press("return"); // focus the (Bedrock) model id
+    await waitForText(r.lastFrame, "model ID");
+    await r.press("return"); // accept it
+
+    await waitForText(r.lastFrame, "choose a containment level");
+    await r.press("down");
+    await waitForText(r.lastFrame, "● private VPC");
+    await r.press("return");
+    await waitForText(r.lastFrame, "this project will be created");
+    expect(r.lastFrame()).toContain("local container build (ContainerLocal)");
+    await r.press("return");
+    await waitForText(r.lastFrame, "✔ project created in ./VpcLocal", 5000);
+
+    expect(inputs[0]?.scaffoldRuntimeInput?.build).toBe("ContainerLocal");
+    const spec = await Bun.file(join(directory, "VpcLocal", "agentcore", "agentcore.json")).json();
+    expect(spec.runtimes[0].build).toBe("ContainerLocal");
+    expect(spec.runtimes[0].containment).toBe("PRIVATE_VPC");
+    r.unmount();
+  }, 10000);
+
   test("template flow: a box template in a region without Runtime V2 warns and still creates", async () => {
     const { path: directory, cleanup } = await inTempDirectory();
     cleanups.push(cleanup);

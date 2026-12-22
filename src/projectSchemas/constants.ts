@@ -132,6 +132,14 @@ export const ContainerUriSchema = z
       fail("containerUri digest must be sha256:<64 hex digits> or sha512:<128 hex digits>");
     }
   });
+/**
+ * Whether a build makes a container image from the runtime's Dockerfile: by CodeBuild
+ * (Container) or by a local container tool (ContainerLocal). Both build from the same context.
+ */
+export function buildsImage(build: string | undefined): boolean {
+  return build === "Container" || build === "ContainerLocal";
+}
+
 export function isContainerBuild(spec: {
   build?: string;
   containerUri?: string;
