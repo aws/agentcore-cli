@@ -48,7 +48,8 @@ type JsonRuntimeField =
   | "lifecycleConfiguration"
   | "resourceConfigurations"
   | "hooksConfiguration"
-  | "filesystemConfigurations";
+  | "filesystemConfigurations"
+  | "cpuConfigurations";
 
 type WithJsonFields<T> = Omit<T, JsonRuntimeField> & Partial<Record<JsonRuntimeField, unknown>>;
 
@@ -88,7 +89,7 @@ export type RuntimeLanguageFlag = keyof typeof RUNTIME_LANGUAGES;
 /** What `add runtime` prints after adding a docs-only runtime. */
 export function runtimeDocsAddedMessage(
   name: string,
-  language: "Python" | "TypeScript",
+  language: "Python" | "TypeScript" | undefined,
   protocol: ProtocolMode,
   containerUri?: string,
 ): string {
@@ -101,7 +102,7 @@ export function runtimeDocsAddedMessage(
     ].join("\n");
   const folder = `app/${name}`;
   return [
-    `added runtime "${name}" (${language}, ${protocol})`,
+    `added runtime "${name}" (${language ?? "container"}, ${protocol})`,
     "",
     "next steps:",
     `  1. write your agent in ${folder}/`,
@@ -120,7 +121,7 @@ export const createAddRuntimeHandler = (config: AddProjectResourceConfig) =>
       flag("name", "the name of the Runtime", AgentNameSchema, { group: CONFIGURATION }),
       flag(
         "language",
-        "language you will write the Runtime in: python or typescript (required unless --agent-id imports a Bedrock Agent or --build-config sets containerUri)",
+        "language you will write the Runtime in: python or typescript (required unless --agent-id imports a Bedrock Agent or --build-config sets a Container or ContainerLocal build or containerUri)",
         z.enum(["python", "typescript"]).optional(),
         { group: CONFIGURATION },
       ),
@@ -156,6 +157,12 @@ export const createAddRuntimeHandler = (config: AddProjectResourceConfig) =>
         { group: ENVIRONMENT },
       ),
       flag(
+        "cpu-configurations",
+        "CPU configurations (JSON array); each entry has an architecture: ARM64 (default) or X86_64 (requires V2)",
+        z.string().optional(),
+        { group: ENVIRONMENT },
+      ),
+      flag(
         "lifecycle-configuration",
         "session idle timeout and instance lifetime configuration (JSON)",
         z.string().optional(),
@@ -175,7 +182,7 @@ export const createAddRuntimeHandler = (config: AddProjectResourceConfig) =>
       ),
       flag(
         "filesystem-configurations",
-        "filesystem mount configurations (JSON); an s3BucketMount needs --platform-version V2",
+        "filesystem mount configurations (JSON); EFS and S3 Files access-point mounts use VPC, or --network-mode PUBLIC with --platform-version V2 (Preview, commercial Regions only)",
         z.string().optional(),
         { group: ENVIRONMENT },
       ),
@@ -189,6 +196,13 @@ export const createAddRuntimeHandler = (config: AddProjectResourceConfig) =>
         "additional-policies",
         "additional IAM policy ARNs or policy document paths for the execution role",
         z.array(z.string()).optional(),
+        { group: ACCESS_AND_PERMISSIONS },
+      ),
+      flag(
+        "workload-identity-template-arn",
+        "IAM workload identity template ARN the Runtime's agents attest against; " +
+          "can be replaced after deploy but not removed",
+        z.string().optional(),
         { group: ACCESS_AND_PERMISSIONS },
       ),
       flag(
@@ -258,9 +272,15 @@ export const createAddRuntimeHandler = (config: AddProjectResourceConfig) =>
               `--${offending} cannot be combined with it`,
           );
         }
-      } else if (flags.language === undefined && buildConfig?.containerUri === undefined) {
+      } else if (
+        flags.language === undefined &&
+        buildConfig?.containerUri === undefined &&
+        buildConfig?.build !== "Container" &&
+        buildConfig?.build !== "ContainerLocal"
+      ) {
         throw new InputValidationError(
-          "required option '--language <language>' not specified: pass python or typescript",
+          "required option '--language <language>' not specified: pass python or typescript, " +
+            'or a container build in --build-config (for example {"build":"Container","dockerfile":"Dockerfile"})',
         );
       }
 
@@ -314,10 +334,12 @@ export const createAddRuntimeHandler = (config: AddProjectResourceConfig) =>
         description: flags.description,
         executionRoleArn: flags["role-arn"],
         additionalPolicies: flags["additional-policies"],
+        workloadIdentityTemplateArn: flags["workload-identity-template-arn"],
         envVars: toEnvironmentVariables(inputEnvironmentVariables),
         networkMode: flags["network-mode"],
         networkConfig: parseJsonFlag("network-config", flags["network-config"]),
         platformVersion: flags["platform-version"],
+        cpuConfigurations: parseJsonFlag("cpu-configurations", flags["cpu-configurations"]),
         authorizerType: flags["authorizer-type"],
         authorizerConfiguration: parseJsonFlag(
           "authorizer-configuration",
@@ -364,8 +386,9 @@ export const createAddRuntimeHandler = (config: AddProjectResourceConfig) =>
         return;
       }
 
-      // The language only names the docs; a pre-built image writes none.
-      const language = RUNTIME_LANGUAGES[flags.language ?? "python"];
+      // The language names the docs and the entrypoint. A container build without
+      // one gets container docs and no entrypoint; a pre-built image writes no docs.
+      const language = flags.language === undefined ? undefined : RUNTIME_LANGUAGES[flags.language];
       const protocol = flags.protocol ?? "HTTP";
       await addProjectResource(
         ctx,

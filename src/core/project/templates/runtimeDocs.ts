@@ -45,7 +45,7 @@ function listVersions(versions: string[]): string {
 }
 
 /** The entrypoint agentcore.json records: TypeScript deploys the bundled main.js. */
-export function docsRuntimeEntrypoint(language: RuntimeDocsConfig["language"]): string {
+export function docsRuntimeEntrypoint(language: "Python" | "TypeScript"): string {
   return language === "TypeScript" ? "main.js" : "main.py";
 }
 
@@ -58,12 +58,16 @@ export async function runtimeDocsTree(
   input: RuntimeDocsConfig,
 ): Promise<FsTreeNode> {
   const protocol = input.protocol ?? "HTTP";
+  const isX86 = input.cpuConfigurations?.some((c) => c.architecture === "X86_64") ?? false;
   const context = {
     name: input.name,
     protocol,
     port: PROTOCOL_PORTS[protocol],
-    entrypoint: docsRuntimeEntrypoint(input.language),
     contractPage: protocol.toLowerCase(),
+    arch: isX86 ? "X86_64" : "ARM64",
+    archLabel: isX86 ? "X86_64" : "ARM64",
+    dockerPlatform: isX86 ? "linux/amd64" : "linux/arm64",
+    wheelArch: isX86 ? "x86_64" : "aarch64",
     // Supported and starting versions, from the schema so the docs follow it.
     versions: {
       latestPython: versionNumber(LATEST_PYTHON),
@@ -88,7 +92,14 @@ export async function runtimeDocsTree(
   const tree = await FsTreeNode.fromAssetSource(
     { assetSource: config.assetSource },
     {
-      assetDir: `templates/runtime-docs/${input.language === "TypeScript" ? "typescript" : "python"}`,
+      // A container build without a language gets the language-neutral container docs.
+      assetDir: `templates/runtime-docs/${
+        input.language === undefined
+          ? "container"
+          : input.language === "TypeScript"
+            ? "typescript"
+            : "python"
+      }`,
     },
     {
       rootDirName: input.name,
@@ -131,8 +142,9 @@ export async function runtimeDocsTree(
  * The agentcore.json entry for a docs-only runtime, with starting values: a
  * CodeZip build on the latest runtime for the language. dev, build, and deploy
  * update build, runtimeVersion, and entrypoint from the code once it exists.
- * With containerUri, a Container build of that image; codeLocation and
- * entrypoint are schema-required placeholders that nothing reads.
+ * With containerUri, a Container build of that image; codeLocation is a
+ * schema-required placeholder that nothing reads. A container runtime without a
+ * language gets no entrypoint.
  */
 export function buildDocsRuntimeSpec(input: RuntimeDocsConfig): ProjectRuntime {
   const { name, language, ...infra } = input;
@@ -152,15 +164,21 @@ export function buildDocsRuntimeSpec(input: RuntimeDocsConfig): ProjectRuntime {
     ...(input.customDockerBuildArgs !== undefined && {
       customDockerBuildArgs: input.customDockerBuildArgs,
     }),
-    entrypoint: docsRuntimeEntrypoint(language),
+    ...(language !== undefined && { entrypoint: docsRuntimeEntrypoint(language) }),
     protocol: infra.protocol ?? "HTTP",
     ...(infra.description && { description: infra.description }),
     ...(infra.executionRoleArn && { executionRoleArn: infra.executionRoleArn }),
     ...(infra.additionalPolicies?.length && { additionalPolicies: infra.additionalPolicies }),
+    ...(infra.workloadIdentityTemplateArn && {
+      workloadIdentityTemplateArn: infra.workloadIdentityTemplateArn,
+    }),
     ...(infra.envVars?.length && { envVars: infra.envVars }),
     ...(infra.networkMode && { networkMode: infra.networkMode }),
     ...(infra.networkConfig && { networkConfig: infra.networkConfig }),
     ...(infra.platformVersion && { platformVersion: infra.platformVersion }),
+    ...((infra.cpuConfigurations?.length ?? 0) > 0 && {
+      cpuConfigurations: infra.cpuConfigurations,
+    }),
     ...(infra.authorizerType && { authorizerType: infra.authorizerType }),
     ...(infra.authorizerConfiguration && {
       authorizerConfiguration: infra.authorizerConfiguration,

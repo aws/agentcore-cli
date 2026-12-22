@@ -167,6 +167,12 @@ export const createDevProjectHandler = (config: DevProjectHandlerConfig) =>
         { group: HARNESS_OPTIONS_GROUP },
       ),
       flag(
+        "skip-bootstrap",
+        "use the target's existing CDK bootstrap when deploying a harness",
+        z.boolean().default(false),
+        { group: HARNESS_OPTIONS_GROUP },
+      ),
+      flag(
         "skip-deploy",
         "skip deployment and use the deployed harnesses",
         z.boolean().default(false),
@@ -195,12 +201,13 @@ export const createDevProjectHandler = (config: DevProjectHandlerConfig) =>
             deploymentTarget: flags.target ?? DEFAULT_TARGET_NAME,
             yes: flags.yes,
             skipDeploy: flags["skip-deploy"],
+            skipBootstrap: flags["skip-bootstrap"],
           },
         });
       } else {
-        const unsupportedFlags = (["target", "yes", "skip-deploy"] as const).filter(
-          (name) => flags[name],
-        );
+        const unsupportedFlags = (
+          ["target", "yes", "skip-deploy", "skip-bootstrap"] as const
+        ).filter((name) => flags[name]);
         if (unsupportedFlags.length) {
           throw new InputValidationError(
             `${unsupportedFlags.map((name) => `--${name}`).join(", ")} does not apply to runtime dev.`,
@@ -277,6 +284,7 @@ async function runHarnessDev({
     deploymentTarget: string;
     yes: boolean;
     skipDeploy: boolean;
+    skipBootstrap: boolean;
   };
 }): Promise<void> {
   const { harnesses, deploymentTarget } = input;
@@ -284,7 +292,7 @@ async function runHarnessDev({
     try {
       await createDeployProjectHandler(config).handle(
         ctx,
-        { target: deploymentTarget, yes: input.yes },
+        { target: deploymentTarget, yes: input.yes, "skip-bootstrap": input.skipBootstrap },
         {},
       );
     } catch (error) {

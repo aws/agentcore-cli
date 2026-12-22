@@ -184,7 +184,7 @@ Full contract: https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/run
 
 Every protocol also shares these:
 
-- AgentCore runs your code on **ARM64** Linux and expects it to listen on
+- AgentCore runs your code on **{{archLabel}}** Linux and expects it to listen on
   `0.0.0.0`.
 - Each request carries an `X-Amzn-Bedrock-AgentCore-Runtime-Session-Id`
   header. Requests with the same session ID go to the same session (the same
@@ -327,8 +327,8 @@ To move to a newer version, edit `runtimeVersion` (for example
 
 ### Things that break direct code deploys
 
-- **Packages without ARM64 Linux wheels.** AgentCore runs on ARM64 Linux,
-  and the CLI only installs prebuilt wheels (`aarch64-manylinux`, glibc 2.34
+- **Packages without {{archLabel}} Linux wheels.** AgentCore runs on {{archLabel}} Linux,
+  and the CLI only installs prebuilt wheels (`{{wheelArch}}-manylinux`, glibc 2.34
   or older). Packages that only publish source distributions fail to
   install. If you need one, use a container build.
 - **Size.** The zip, meaning your code plus installed dependencies, must be
@@ -405,8 +405,8 @@ Nothing else needs to change in `agentcore.json`.
 
 Requirements for the image:
 
-- **ARM64.** Images are built natively on ARM64 in AWS CodeBuild, so your
-  base image has to support `linux/arm64`. Most official images do.
+- **{{archLabel}}.** Images are built natively on {{archLabel}} in AWS CodeBuild, so your
+  base image has to support `{{dockerPlatform}}`. Most official images do.
 - **Port.** Listen on `0.0.0.0` on port {{port}} and `EXPOSE` it.
 - **Non-root user.** Recommended: run as a non-root user (for example
   uid 1000).

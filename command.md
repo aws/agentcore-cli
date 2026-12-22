@@ -2,7 +2,7 @@
 
 # AgentCore CLI command reference
 
-This reference was generated from `agentcore --help` for version `1.4.0`.
+This reference was generated from `agentcore --help` for version `1.8.0`.
 
 ## Table of contents
 
@@ -273,6 +273,7 @@ create a new project
 - `--containment <containment>`: the containment level of the agent: contained (in Box, egress only through its Box gateway) or private-vpc (also a private VPC with no internet path) (default: "contained")
 - `--skip-install`: skip installing dependencies (npm install, uv sync) (default: false)
 - `--skip-git`: skip initializing a git repository (default: false)
+- `--build-config <build-config>`: advanced build settings (JSON object): build (Container or ContainerLocal). Only for container templates, which scaffold their own Dockerfile. Container builds the image in CodeBuild (the template's default); ContainerLocal builds it on this machine with a local container tool. Example: '{"build":"ContainerLocal"}'
 
 ### `agentcore add`
 
@@ -330,7 +331,7 @@ add a Runtime to the current project
 **Options**
 
 - `--name <name>`: the name of the Runtime (required)
-- `--language <language>`: language you will write the Runtime in: python or typescript (required unless --agent-id imports a Bedrock Agent or --build-config sets containerUri)
+- `--language <language>`: language you will write the Runtime in: python or typescript (required unless --agent-id imports a Bedrock Agent or --build-config sets a Container or ContainerLocal build or containerUri)
 - `--protocol <protocol>`: protocol the Runtime serves: HTTP (default), MCP, A2A, or AGUI
 - `--description <description>`: an optional description of the Runtime
 - `--tags <tags...>`: tags as repeated key=value entries or one JSON object
@@ -338,12 +339,14 @@ add a Runtime to the current project
 - `--network-mode <network-mode>`: network mode for the Runtime environment (PUBLIC or VPC)
 - `--network-config <network-config>`: VPC network configuration (JSON)
 - `--platform-version <platform-version>`: Runtime platform version: V1 or V2. If unset, the service picks the version for your account
+- `--cpu-configurations <cpu-configurations>`: CPU configurations (JSON array); each entry has an architecture: ARM64 (default) or X86\_64 (requires V2)
 - `--lifecycle-configuration <lifecycle-configuration>`: session idle timeout and instance lifetime configuration (JSON)
 - `--resource-configurations <resource-configurations>`: committed per-session memory baseline, e.g. [{"minimumMemoryInMiB":4096}] (JSON, V2 only)
 - `--hooks-configuration <hooks-configuration>`: lifecycle hooks, e.g. a build warmup hook (JSON, V2 only)
-- `--filesystem-configurations <filesystem-configurations>`: filesystem mount configurations (JSON); an s3BucketMount needs --platform-version V2
+- `--filesystem-configurations <filesystem-configurations>`: filesystem mount configurations (JSON); EFS and S3 Files access-point mounts use VPC, or --network-mode PUBLIC with --platform-version V2 (Preview, commercial Regions only)
 - `--role-arn <role-arn>`: IAM role ARN that provides permissions for the Runtime
 - `--additional-policies <additional-policies...>`: additional IAM policy ARNs or policy document paths for the execution role
+- `--workload-identity-template-arn <workload-identity-template-arn>`: IAM workload identity template ARN the Runtime's agents attest against; can be replaced after deploy but not removed
 - `--authorizer-type <authorizer-type>`: inbound authorizer type (AWS\_IAM or CUSTOM\_JWT)
 - `--authorizer-configuration <authorizer-configuration>`: inbound authorizer configuration (JSON)
 - `--request-header-allowlist <request-header-allowlist...>`: request headers to pass through to the Runtime
@@ -748,6 +751,7 @@ develop and test project agents
 - `--no-traces`: disable local OTEL trace collection
 - `--target <target>`: name of the aws-targets.json entry to deploy; the default target is created automatically from your AWS account and region on first deploy (default: "default")
 - `--yes`: confirm removing the target's stack when the project declares nothing to deploy (default: false)
+- `--skip-bootstrap`: use the target's existing CDK bootstrap when deploying a harness (default: false)
 - `--skip-deploy`: skip deployment and use the deployed harnesses (default: false)
 
 ### `agentcore deploy`

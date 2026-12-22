@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, mock, describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -320,6 +320,22 @@ describe("project deploy handler", () => {
     );
   });
 
+  test("a saved external bootstrap is never handed to the v0 deployer", async () => {
+    await inProjectWithTargets(
+      JSON.stringify([{ ...TARGETS[0], name: "default", skipBootstrap: true }]),
+    );
+    await writeFile(
+      join(process.cwd(), "agentcore", "agentcore.json"),
+      JSON.stringify({ name: "orders", version: 1 }),
+    );
+    const runner = mock(async () => 0);
+    const subject = await testDeployCommand({ outputs: {} }, [], { runV0Deploy: runner });
+    await expect(subject.run(["--yes"])).rejects.toThrow(
+      "--skip-bootstrap isn't available for v0 projects",
+    );
+    expect(runner).not.toHaveBeenCalled();
+  });
+
   test("rejects --skip-bootstrap for a v0 project instead of letting v0 bootstrap", async () => {
     await inProjectWithTargets();
     await writeFile(
@@ -338,6 +354,20 @@ describe("project deploy handler", () => {
       /--skip-bootstrap isn't available for v0 projects/,
     );
     expect(legacyDeploys).toEqual([]);
+  });
+
+  test("a v0 deploy refuses to ignore a target's custom physical stack name", async () => {
+    await inProjectWithTargets(JSON.stringify([{ ...DEFAULT_TARGET, stackName: "corp-orders" }]));
+    await writeFile(
+      join(process.cwd(), "agentcore", "agentcore.json"),
+      JSON.stringify({ name: "orders", version: 1 }),
+    );
+    const subject = await testDeployCommand({ outputs: {} }, [], {
+      runV0Deploy: async () => {
+        throw new Error("unexpected v0 handoff");
+      },
+    });
+    await expect(subject.run(["--yes"])).rejects.toThrow("uses CDK settings for v1");
   });
 
   test("preserves the v0 deployer's non-zero exit code", async () => {
@@ -574,6 +604,17 @@ describe("project deploy handler", () => {
     await inProjectWithTargets();
     await optedOut.run();
     expect(optedOut.calls[0]?.input.disableDependencyManagement).toBe(true);
+  });
+
+  test("honors the chosen target's saved bootstrap policy with no command-line override", async () => {
+    await inProjectWithTargets(
+      JSON.stringify([DEFAULT_TARGET, { ...STAGING_TARGET, skipBootstrap: true }]),
+    );
+    const subject = await testDeployCommand({ outputs: {} });
+    await subject.run(["--target", STAGING_TARGET.name]);
+    expect(subject.calls[0]?.input.skipBootstrap).toBe(true);
+    await subject.run(["--target", DEFAULT_TARGET.name]);
+    expect(subject.calls[1]?.input.skipBootstrap).toBe(false);
   });
 
   test("passes --skip-bootstrap into the deploy", async () => {

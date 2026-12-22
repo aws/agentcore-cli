@@ -192,6 +192,9 @@ export function mapHarnessToExportPlan(input: HarnessExportInput): HarnessExport
     spec.timeoutSeconds !== undefined;
 
   const filesystemConfigurations = buildFilesystemConfigurations(spec);
+  const hasAccessPointMount = filesystemConfigurations.some(
+    (mount) => "efsAccessPoint" in mount || "s3FilesAccessPoint" in mount,
+  );
   const envVars = Object.entries(spec.environmentVariables ?? {}).map(([name, value]) => ({
     name,
     value,
@@ -272,6 +275,9 @@ export function mapHarnessToExportPlan(input: HarnessExportInput): HarnessExport
     runtimeVersion: "PYTHON_3_14",
     ...(envVars.length > 0 && { envVars }),
     ...(spec.networkMode && { networkMode: spec.networkMode }),
+    // A PUBLIC access-point mount requires platformVersion V2 (projectSchemas/runtime.ts). The
+    // harness spec carries no platformVersion, so set it here or the exported runtime is rejected.
+    ...(spec.networkMode === "PUBLIC" && hasAccessPointMount && { platformVersion: "V2" as const }),
     ...(networkConfig && { networkConfig }),
     ...(spec.authorizerType && { authorizerType: spec.authorizerType }),
     ...(spec.authorizerConfiguration && {

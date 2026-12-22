@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs";
 import { join, posix } from "node:path";
 import { partition } from "@aws-sdk/util-endpoints";
 import semver from "semver";
@@ -26,9 +27,26 @@ const LINUX_LIBRARIES = "/usr/lib/aarch64-linux-gnu";
  * The environment `uv sync` builds a box template's venv with: a uv-managed Python, installed in
  * the folder the profile grants, so a user's UV_PYTHON_INSTALL_DIR or XDG_DATA_HOME cannot move
  * it out of the grant.
+ *
+ * The home folder is resolved to its real path first. Box resolves `${{ home }}` the same way and
+ * shows the box only that path, so when the home is a symbolic link (on a Cloud Desktop,
+ * /home/<user> links to /local/home/<user>) a venv linked through the link's own name finds no
+ * Python inside the box and fails with "No module named 'encodings'".
  */
 export function boxUvSyncEnv(home: string): Record<string, string> {
-  return { UV_MANAGED_PYTHON: "1", UV_PYTHON_INSTALL_DIR: join(home, UV_PYTHON_HOME_DIR) };
+  return {
+    UV_MANAGED_PYTHON: "1",
+    UV_PYTHON_INSTALL_DIR: join(realHome(home), UV_PYTHON_HOME_DIR),
+  };
+}
+
+/** The home folder with every symbolic link resolved, or as given when it cannot be resolved. */
+function realHome(home: string): string {
+  try {
+    return realpathSync(home);
+  } catch {
+    return home;
+  }
 }
 
 /**

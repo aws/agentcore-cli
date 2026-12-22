@@ -1,6 +1,6 @@
 {
   "name": "@aws/agentcore",
-  "version": "1.4.0",
+  "version": "1.8.0",
   "repository": {
     "type": "git",
     "url": "https://github.com/aws/agentcore-cli.git"
@@ -91,15 +91,15 @@
     "bedrock-agentcore": "0.4.6",
     "cli-truncate": "^6.1.1",
     "commander": "^15.0.0",
-    "cross-spawn": "^7.0.6",
+    "cross-spawn": "^7.1.0",
     "handlebars": "^4.7.10",
     "ink": "^7.1.0",
     "ink-scroll-view": "^0.3.7",
     "lodash": "^4.18.1",
     "react": "^19.2.7",
     "react-devtools-core": "^7.0.1",
-    "react-router": "^8.3.0",
-    "semver": "^7.8.5",
+    "react-router": "^8.5.1",
+    "semver": "^7.8.6",
     "smol-toml": "^1.9.1",
     "string-width": "^8.3.0",
     "terminal-size": "^4.0.1",
@@ -114,6 +114,7 @@
   },
   "overrides": {
     "@opentelemetry/core": "^2.10.0",
+    "semver": "^7.8.6",
     "@typescript-eslint/typescript-estree": {
       "minimatch": "^11.0.1"
     },

@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import {
   CreateStackRefactorCommand,
   DescribeStackRefactorCommand,
+  DescribeStackResourcesCommand,
   DescribeStacksCommand,
   ExecuteStackRefactorCommand,
   GetStackPolicyCommand,
@@ -14,6 +15,7 @@ import {
   ListStackResourcesCommand,
   type CloudFormationClient,
   type ResourceMapping,
+  type Stack,
 } from "@aws-sdk/client-cloudformation";
 import { ProcessFailedError, type ProcessRunner } from "../../../io";
 import type { V0DeployedState } from "../../../projectSchemas/v0";
@@ -348,6 +350,8 @@ export function templateFixture(name: string): CfnTemplate {
 
 /** A stack as the fake CloudFormation client reports it. */
 export type FakeStack = {
+  parameters?: Stack["Parameters"];
+  outputs?: Stack["Outputs"];
   status?: string;
   /** A stack policy document; absent means none. */
   policy?: string;
@@ -375,8 +379,8 @@ export type FakeRefactorOutcome = {
 export type FakeCloudFormationOptions = {
   /** Decides each refactor's outcome; `index` counts refactors created for that stack, from 0. */
   refactors?: (call: { stackName: string; index: number }) => FakeRefactorOutcome;
-  /** The CDK bootstrap bucket CDKToolkit reports. */
-  bootstrapBucket?: string;
+  /** Owning stack IDs, keyed by the physical resource ID used in a reverse lookup. */
+  resourceOwners?: Record<string, string>;
 };
 
 type FakeRefactor = {
@@ -568,23 +572,22 @@ export function fakeCloudFormation(
           if (response !== undefined) return response;
         }
         const stackName = String(command.input.StackName);
-        if (name === DescribeStacksCommand.name && stackName === "CDKToolkit") {
-          if (!options.bootstrapBucket) throw notFound(stackName);
-          return {
-            Stacks: [
-              {
-                StackName: stackName,
-                StackStatus: "UPDATE_COMPLETE",
-                Outputs: [{ OutputKey: "BucketName", OutputValue: options.bootstrapBucket }],
-              },
-            ],
-          };
+        if (name === DescribeStackResourcesCommand.name) {
+          const owner = options.resourceOwners?.[String(command.input.PhysicalResourceId)];
+          return { StackResources: owner ? [{ StackId: owner }] : [] };
         }
         const stack = stacks[stackName];
         if (!stack) throw notFound(stackName);
         if (name === DescribeStacksCommand.name) {
           return {
-            Stacks: [{ StackName: stackName, StackStatus: stack.status ?? "UPDATE_COMPLETE" }],
+            Stacks: [
+              {
+                StackName: stackName,
+                StackStatus: stack.status ?? "UPDATE_COMPLETE",
+                Parameters: stack.parameters,
+                Outputs: stack.outputs,
+              },
+            ],
           };
         }
         if (name === GetStackPolicyCommand.name) return { StackPolicyBody: stack.policy };
@@ -654,6 +657,8 @@ export const FAKE_AWS_IDENTITY: {
 
 const MAXPROJ_ARN = "arn:aws:bedrock-agentcore:us-east-1:998846730471";
 const maxprojId = (name: string) => `${name}-Abcde12345`;
+/** Policy engine IDs end in a lowercase suffix: `[A-Za-z][A-Za-z0-9_]*-[a-z0-9_]{10}`. */
+const maxprojEngineId = (name: string) => `${name}-abcde12345`;
 
 /**
  * Every resource in the `top-mcpRuntimeTools.json` fixture (project maxproj) deployed to
@@ -693,8 +698,8 @@ export function maxprojDeployedState(): V0DeployedState {
             onlineEvaluationConfigArn: `${MAXPROJ_ARN}:online-evaluation-config/${maxprojId(`maxproj_${name}`)}`,
           })),
           policyEngines: byName(["pe1"], (name) => ({
-            policyEngineId: maxprojId(`maxproj_${name}`),
-            policyEngineArn: `${MAXPROJ_ARN}:policy-engine/${maxprojId(`maxproj_${name}`)}`,
+            policyEngineId: maxprojEngineId(`maxproj_${name}`),
+            policyEngineArn: `${MAXPROJ_ARN}:policy-engine/${maxprojEngineId(`maxproj_${name}`)}`,
           })),
           configBundles: byName(["cb1"], (name) => ({
             bundleId: maxprojId(`maxproj${name}`),

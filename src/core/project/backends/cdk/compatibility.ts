@@ -14,6 +14,8 @@ export const MINIMUM_COMPATIBLE_CDK_VERSION = "1.0.0";
 export type CdkFeature =
   | "ContainerLocal"
   | "Runtime containerUri"
+  | "Runtime cpuConfigurations"
+  | "Runtime without entrypoint"
   | "merchant payment credentials (Stripe, PayPal, Amazon Pay)"
   | "AwsBilling payment connectors";
 
@@ -21,6 +23,8 @@ export type CdkFeature =
 export const CDK_FEATURE_RELEASES: Record<CdkFeature, string> = {
   ContainerLocal: "1.2.0",
   "Runtime containerUri": "1.3.0",
+  "Runtime cpuConfigurations": "1.7.0",
+  "Runtime without entrypoint": "1.8.0",
   "merchant payment credentials (Stripe, PayPal, Amazon Pay)": "1.4.0",
   "AwsBilling payment connectors": "1.4.0",
 };
@@ -71,10 +75,32 @@ function probe() {
       });
       return Boolean(parsed?.success && parsed.data.containerUri === containerUri);
     },
+    // Older Runtime schemas require an entrypoint on every runtime.
+    "Runtime without entrypoint": () =>
+      Boolean(
+        cdk.AgentEnvSpecSchema?.safeParse({
+          name: "compatibility_probe",
+          build: "Container",
+          codeLocation: "app/compatibility_probe",
+          dockerfile: "Dockerfile",
+        }).success,
+      ),
     "merchant payment credentials (Stripe, PayPal, Amazon Pay)": () =>
       ["Stripe", "PayPal", "AmazonPay"].every(
         (provider) => cdk.PaymentProviderSchema?.safeParse(provider).success,
       ),
+    "Runtime cpuConfigurations": () => {
+      const parsed = cdk.AgentEnvSpecSchema?.safeParse({
+        name: "cpu_probe",
+        build: "CodeZip",
+        entrypoint: "main.py",
+        codeLocation: "app/cpu_probe",
+        runtimeVersion: "PYTHON_3_14",
+        platformVersion: "V2",
+        cpuConfigurations: [{ architecture: "X86_64" }],
+      });
+      return Boolean(parsed?.success && parsed.data.cpuConfigurations?.length === 1);
+    },
     "AwsBilling payment connectors": () =>
       Boolean(
         cdk.PaymentConnectorSchema?.safeParse({ name: "probe", provider: "AwsBilling" }).success,
@@ -96,7 +122,7 @@ process.stdout.write("\\n${PROBE_RESULT_PREFIX}" + JSON.stringify(probe()) + "\\
 /** The CDK features a project uses. A Harness containerUri predates all of them. */
 export function cdkFeaturesFor(
   builds: WorkloadBuilds,
-  spec?: Pick<ProjectSpec, "credentials" | "payments">,
+  spec?: Pick<ProjectSpec, "credentials" | "payments" | "runtimes">,
 ): CdkFeature[] {
   const entries = Object.entries(builds);
   const merchantProviders = new Set(["Stripe", "PayPal", "AmazonPay"]);
@@ -106,6 +132,12 @@ export function cdkFeaturesFor(
       : []),
     ...(entries.some(([key, build]) => key.startsWith("runtime/") && build === "ContainerUri")
       ? (["Runtime containerUri"] as const)
+      : []),
+    ...(spec?.runtimes?.some((r) => (r.cpuConfigurations?.length ?? 0) > 0)
+      ? (["Runtime cpuConfigurations"] as const)
+      : []),
+    ...(spec?.runtimes?.some((runtime) => runtime.entrypoint === undefined)
+      ? (["Runtime without entrypoint"] as const)
       : []),
     ...(spec?.credentials.some(
       (credential) =>

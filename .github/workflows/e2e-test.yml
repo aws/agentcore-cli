@@ -22,11 +22,6 @@ on:
         required: false
         type: boolean
         default: false
-      l3Ref:
-        description: aws/agentcore-l3-cdk-constructs ref the Box tests deploy with (branch, tag, or commit)
-        required: false
-        type: string
-        default: box-integration
       region:
         description: AWS region to deploy and test in; empty uses the E2E_REGION variable, else us-east-1
         required: false
@@ -49,10 +44,6 @@ on:
         description: Run E2E tests only on Linux
         type: boolean
         default: false
-      l3Ref:
-        description: aws/agentcore-l3-cdk-constructs ref the Box tests deploy with (branch, tag, or commit)
-        type: string
-        default: box-integration
       region:
         description: AWS region to deploy and test in; empty uses the E2E_REGION variable, else us-east-1
         type: string
@@ -146,15 +137,22 @@ jobs:
           aws-region: ${{ inputs.region || vars.E2E_REGION || 'us-east-1' }}
           role-duration-seconds: 7200
           unset-current-credentials: true
-      # box ships only arm64 builds, so only the macOS (Apple silicon) and Linux arm64 runners can run
-      # the Box tests. They skip on a runner with no box on PATH.
+      # box has builds for macOS arm64, Linux arm64 and Linux x86-64, so every runner but Windows
+      # runs the Box tests. They skip on a runner with no box on PATH.
       - name: Install box
-        if: matrix.name == 'macOS' || matrix.name == 'Linux-arm64'
+        if: matrix.name == 'macOS' || matrix.name == 'Linux-arm64' || matrix.name == 'Linux'
         env:
           # The build's key in boxRelease.json, which pins its archive and SHA-256.
-          BUILD: ${{ matrix.name == 'macOS' && 'darwin' || 'linux' }}
+          BUILD: ${{ matrix.name == 'macOS' && 'darwin' || matrix.name == 'Linux' && 'linuxX64' || 'linux' }}
         run: |
           PIN=src/core/project/backends/boxRelease.json
+          # The pin comes from the ref under test, which may predate this runner's build (the canary
+          # tests the latest npm release against this workflow). With no pin for it, skip: the Box
+          # tests skip on a runner with no box on PATH. Say so, as jq -e would fail with no output.
+          if ! jq -e ".box.${BUILD}.asset" "$PIN" > /dev/null; then
+            echo "::notice::no .box.${BUILD} pin in $PIN at this ref; skipping box install"
+            exit 0
+          fi
           REPO=$(jq -er .box.repo "$PIN")
           # A build may name its own release, for a release whose build of this machine is broken.
           VER=$(jq -er ".box.${BUILD}.version // .box.version" "$PIN")
@@ -197,42 +195,8 @@ jobs:
       # Ubuntu 24.04 lets AppArmor stop an unprivileged process from making a user namespace, which
       # `box run` needs for its sandbox. The runner is a throwaway VM.
       - name: Allow user namespaces for box
-        if: matrix.name == 'Linux-arm64'
+        if: matrix.name == 'Linux-arm64' || matrix.name == 'Linux'
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      # No released @aws/agentcore-cdk deploys a Box project yet, so on the runners that run the Box
-      # tests, they deploy with one built from aws/agentcore-l3-cdk-constructs at inputs.l3Ref. That
-      # repository is private and this job's GITHUB_TOKEN reads only this one, so the token comes
-      # from the repository's GitHub App, scoped to the L3 repository and read-only.
-      - name: Generate a read token for the L3 constructs
-        if: matrix.name == 'macOS' || matrix.name == 'Linux-arm64'
-        id: l3-token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
-        with:
-          app-id: ${{ vars.APP_ID }}
-          private-key: ${{ secrets.APP_PRIVATE_KEY }}
-          owner: aws
-          repositories: agentcore-l3-cdk-constructs
-          permission-contents: read
-      - name: Check out the L3 constructs
-        if: matrix.name == 'macOS' || matrix.name == 'Linux-arm64'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: aws/agentcore-l3-cdk-constructs
-          ref: ${{ inputs.l3Ref || 'box-integration' }}
-          token: ${{ steps.l3-token.outputs.token }}
-          path: .l3-cdk
-          # Leave no token in .l3-cdk/.git for later steps.
-          persist-credentials: false
-      # Packed onto the runner only: nothing is published. The Box tests install it into each Box
-      # project's agentcore/cdk (AGENTCORE_E2E_BOX_CDK in e2eTest/project/templates.test.ts).
-      - name: Pack the L3 constructs for the Box tests
-        if: matrix.name == 'macOS' || matrix.name == 'Linux-arm64'
-        working-directory: .l3-cdk
-        run: |
-          npm ci --no-audit --no-fund
-          npm run build
-          TARBALL=$(npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP" | tail -n 1)
-          echo "AGENTCORE_E2E_BOX_CDK=file:${RUNNER_TEMP}/${TARBALL}" >> "$GITHUB_ENV"
       - name: Build CLI
         if: inputs.npmVersion == ''
         run: bun run build

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdir, readdir, writeFile } from "node:fs/promises";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createRootHandler } from "../../../index";
 import {
@@ -86,7 +87,6 @@ describe("runtime pre-built image (--build-config containerUri)", () => {
     expect(await runtimeOf(projectRoot, "image")).toEqual({
       name: "image",
       codeLocation: "app/image",
-      entrypoint: "main.py",
       build: "Container",
       protocol: "HTTP",
       containerUri,
@@ -200,6 +200,77 @@ describe("runtime pre-built image (--build-config containerUri)", () => {
         JSON.stringify({ containerUri: privateUri }),
       ]),
     ).rejects.toThrow(/--build-config cannot be combined/);
+  });
+});
+
+describe("project add runtime: container build without --language", () => {
+  // Which docs a runtime got, by their section headings.
+  const headings = (markdown: string) =>
+    markdown.split("\n").filter((line) => line.startsWith("## "));
+  const templateHeadings = (language: string) =>
+    headings(
+      readFileSync(
+        join(import.meta.dir, `../../../../assets/templates/runtime-docs/${language}/README.md`),
+        "utf-8",
+      ),
+    );
+  test.each(["Container", "ContainerLocal"])(
+    "a %s build gets no entrypoint and container docs instead of language docs",
+    async (build) => {
+      const { projectRoot, cleanup } = await initProject();
+      cleanups.push(cleanup);
+      const dockerfile = join(projectRoot, "Dockerfile");
+      await writeFile(dockerfile, "FROM scratch\n");
+      await run([
+        "add",
+        "runtime",
+        "--name",
+        "java_agent",
+        "--build-config",
+        JSON.stringify({ build, dockerfile }),
+      ]);
+      expect(await runtimeOf(projectRoot, "java_agent")).not.toHaveProperty("entrypoint");
+      const appDir = join(projectRoot, "app", "java_agent");
+      expect(headings(await Bun.file(join(appDir, "README.md")).text())).toEqual(
+        templateHeadings("container"),
+      );
+      expect(await Bun.file(join(appDir, "AGENTS.md")).exists()).toBe(true);
+    },
+  );
+
+  test("--language with a container build still writes its entrypoint and language docs", async () => {
+    const { projectRoot, cleanup } = await initProject();
+    cleanups.push(cleanup);
+    const dockerfile = join(projectRoot, "Dockerfile");
+    await writeFile(dockerfile, "FROM scratch\n");
+    await run([
+      "add",
+      "runtime",
+      "--name",
+      "ts_agent",
+      "--language",
+      "typescript",
+      "--build-config",
+      JSON.stringify({ build: "Container", dockerfile }),
+    ]);
+    expect(await runtimeOf(projectRoot, "ts_agent")).toMatchObject({ entrypoint: "main.js" });
+    const readme = await Bun.file(join(projectRoot, "app", "ts_agent", "README.md")).text();
+    expect(headings(readme)).toEqual(templateHeadings("typescript"));
+  });
+
+  test("a CodeZip build still needs --language", async () => {
+    const { cleanup } = await initProject();
+    cleanups.push(cleanup);
+    await expect(
+      run([
+        "add",
+        "runtime",
+        "--name",
+        "zip_agent",
+        "--build-config",
+        JSON.stringify({ build: "CodeZip" }),
+      ]),
+    ).rejects.toThrow("required option '--language <language>' not specified");
   });
 });
 
@@ -461,6 +532,8 @@ describe("project add runtime", () => {
     "arn:aws:iam::123456789012:role/MyRole",
     "--additional-policies",
     "arn:aws:iam::123456789012:policy/MyPolicy",
+    "--workload-identity-template-arn",
+    "arn:aws:iam::123456789012:workload-identity-template/MyTemplate",
     "--network-mode",
     "VPC",
     "--network-config",
@@ -483,6 +556,8 @@ describe("project add runtime", () => {
     '{"LOG_LEVEL":"debug","APP_ENV":"staging"}',
     "--filesystem-configurations",
     '[{"sessionStorage":{"mountPath":"/mnt/data"}}]',
+    "--cpu-configurations",
+    '[{"architecture":"X86_64"}]',
     "--tags",
     '{"team":"ml","env":"test"}',
   ];
@@ -637,6 +712,8 @@ describe("project add runtime", () => {
       description: "Configured runtime",
       executionRoleArn: "arn:aws:iam::123456789012:role/MyRole",
       additionalPolicies: ["arn:aws:iam::123456789012:policy/MyPolicy"],
+      workloadIdentityTemplateArn:
+        "arn:aws:iam::123456789012:workload-identity-template/MyTemplate",
       networkMode: "VPC",
       networkConfig: {
         subnets: ["subnet-0123456789abcdef0"],
@@ -661,8 +738,66 @@ describe("project add runtime", () => {
         { name: "APP_ENV", value: "staging" },
       ],
       filesystemConfigurations: [{ sessionStorage: { mountPath: "/mnt/data" } }],
+      cpuConfigurations: [{ architecture: "X86_64" }],
       tags: { team: "ml", env: "test" },
     });
+  });
+
+  test("cpuConfigurations with X86_64 is written to the spec entry", async () => {
+    const { projectRoot, cleanup } = await initProject();
+    cleanups.push(cleanup);
+    await run([
+      "add",
+      "runtime",
+      "--name",
+      "x86_agent",
+      "--language",
+      "python",
+      "--platform-version",
+      "V2",
+      "--cpu-configurations",
+      '[{"architecture":"X86_64"}]',
+    ]);
+
+    const runtime = await runtimeOf(projectRoot, "x86_agent");
+    expect(runtime.cpuConfigurations).toEqual([{ architecture: "X86_64" }]);
+    expect(runtime.platformVersion).toBe("V2");
+  });
+
+  test("cpuConfigurations with X86_64 and V1 is rejected", async () => {
+    const { cleanup } = await initProject();
+    cleanups.push(cleanup);
+    await expect(
+      run([
+        "add",
+        "runtime",
+        "--name",
+        "bad_agent",
+        "--language",
+        "python",
+        "--platform-version",
+        "V1",
+        "--cpu-configurations",
+        '[{"architecture":"X86_64"}]',
+      ]),
+    ).rejects.toThrow(/requires platformVersion V2/);
+  });
+
+  test("cpuConfigurations with invalid JSON is rejected", async () => {
+    const { cleanup } = await initProject();
+    cleanups.push(cleanup);
+    await expect(
+      run([
+        "add",
+        "runtime",
+        "--name",
+        "bad_agent",
+        "--language",
+        "python",
+        "--cpu-configurations",
+        "not-json",
+      ]),
+    ).rejects.toThrow(/Invalid JSON|parse|unexpected/i);
   });
 
   test("an S3 bucket mount is written to the spec entry", async () => {
@@ -692,6 +827,49 @@ describe("project add runtime", () => {
     ]);
 
     expect(await runtimeOf(projectRoot, "s3_agent")).toMatchSnapshot();
+  });
+
+  test("public EFS and S3 Files mounts are written to the spec entry", async () => {
+    const { projectRoot, cleanup } = await initProject();
+    cleanups.push(cleanup);
+    await run([
+      "add",
+      "runtime",
+      "--name",
+      "public_mounts",
+      "--language",
+      "python",
+      "--network-mode",
+      "PUBLIC",
+      "--platform-version",
+      "V2",
+      "--filesystem-configurations",
+      JSON.stringify([
+        {
+          efsAccessPoint: {
+            accessPointArn:
+              "arn:aws:elasticfilesystem:us-east-1:123456789012:access-point/fsap-0123456789abcdef0",
+            mountPath: "/mnt/efs",
+          },
+        },
+        {
+          s3FilesAccessPoint: {
+            accessPointArn:
+              "arn:aws:s3files:us-east-1:123456789012:file-system/fs-0123456789abcdef01/access-point/fsap-0123456789abcdef1",
+            mountPath: "/mnt/s3",
+          },
+        },
+      ]),
+    ]);
+
+    expect(await runtimeOf(projectRoot, "public_mounts")).toMatchObject({
+      networkMode: "PUBLIC",
+      platformVersion: "V2",
+      filesystemConfigurations: [
+        { efsAccessPoint: { mountPath: "/mnt/efs" } },
+        { s3FilesAccessPoint: { mountPath: "/mnt/s3" } },
+      ],
+    });
   });
 
   test("an existing folder keeps the user's files; only missing docs are added", async () => {
@@ -767,6 +945,30 @@ describe("project add runtime", () => {
       "--agent-alias-id requires --agent-id",
       ["--name", "my_agent", "--language", "python", "--agent-alias-id", "TSTALIASID"],
       "--agent-alias-id requires --agent-id",
+    ],
+    [
+      "a role ARN as --workload-identity-template-arn",
+      [
+        "--name",
+        "my_agent",
+        "--language",
+        "python",
+        "--workload-identity-template-arn",
+        "arn:aws:iam::123456789012:role/MyRole",
+      ],
+      "Must be an IAM workload identity template ARN",
+    ],
+    [
+      "a template owner that is neither an account nor an organization",
+      [
+        "--name",
+        "my_agent",
+        "--language",
+        "python",
+        "--workload-identity-template-arn",
+        "arn:aws:iam::ou-abcd-12345678:workload-identity-template/MyTemplate",
+      ],
+      "Must be an IAM workload identity template ARN",
     ],
     [
       "invalid JSON in --network-config",

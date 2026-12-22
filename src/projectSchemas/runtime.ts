@@ -2,6 +2,7 @@ import {
   ContainerUriSchema,
   MAX_CONTAINER_BUILD_SECURITY_GROUPS,
   NetworkModeSchema,
+  CpuArchitectureSchema,
   type PlatformVersion,
   PlatformVersionSchema,
   ProtocolModeSchema,
@@ -235,6 +236,10 @@ export const FilesystemConfigurationSchema = z.union([
   z.strictObject({ s3BucketMount: S3BucketMountConfigSchema }),
 ]);
 export type FilesystemConfiguration = z.infer<typeof FilesystemConfigurationSchema>;
+export const CpuConfigurationSchema = z.strictObject({
+  architecture: CpuArchitectureSchema,
+});
+export type CpuConfiguration = z.infer<typeof CpuConfigurationSchema>;
 export const LIFECYCLE_TIMEOUT_MIN = 60;
 export const LIFECYCLE_TIMEOUT_MAX = 28800;
 export const LifecycleConfigurationSchema = z
@@ -281,6 +286,19 @@ export const RuntimeHooksConfigurationSchema = z.looseObject({
   build: z.looseObject({ warmup: LifecycleHookSchema.optional() }).optional(),
 });
 export type RuntimeHooksConfiguration = z.infer<typeof RuntimeHooksConfigurationSchema>;
+// Mirrors the AgentCore control plane's own pattern and length. The owner is the
+// account or the AWS Organization (o-...) that owns the template. Which runtimes
+// may carry one (platform version, capacity provider) and whether it can change
+// on update are left to the service, which knows the deployed runtime's state.
+export const WORKLOAD_IDENTITY_TEMPLATE_ARN_PATTERN =
+  /^arn:aws(-[^:]+)?:iam::([0-9]{12}|o-[a-z0-9]{10,32}):workload-identity-template\/[a-zA-Z0-9_+=,.@/-]+$/;
+export const WorkloadIdentityTemplateArnSchema = z
+  .string()
+  .max(1011, "Must be at most 1011 characters")
+  .regex(
+    WORKLOAD_IDENTITY_TEMPLATE_ARN_PATTERN,
+    "Must be an IAM workload identity template ARN (arn:aws[-*]:iam::{account-or-o-org-id}:workload-identity-template/{name})",
+  );
 export const RuntimeEndpointNameSchema = z
   .string()
   .min(1, "Endpoint name is required")
@@ -467,7 +485,8 @@ export const ProjectRuntimeSchema = z
     modelId: z.string().min(1).optional(),
     description: z.string().max(200).optional(),
     build: BuildTypeSchema,
-    entrypoint: EntrypointSchema,
+    /** Required for CodeZip builds. Optional for container builds: the image's own command runs. */
+    entrypoint: EntrypointSchema.optional(),
     codeLocation: DirectoryPathSchema,
     /**
      * An existing private or public ECR image to deploy, with `build: "Container"`.
@@ -492,6 +511,8 @@ export const ProjectRuntimeSchema = z
      * runtime of a Box project needs `"V2"`; create writes it.
      */
     platformVersion: PlatformVersionSchema.optional(),
+    /** X86_64 requires platformVersion V2. At most one entry. Immutable after create. */
+    cpuConfigurations: z.array(CpuConfigurationSchema).max(1).optional(),
     envVars: z.array(EnvVarSchema).optional(),
     networkMode: NetworkModeSchema.optional(),
     networkConfig: NetworkConfigSchema.optional(),
@@ -500,6 +521,12 @@ export const ProjectRuntimeSchema = z
     requestHeaderAllowlist: RequestHeaderAllowlistSchema.optional(),
     executionRoleArn: z.string().optional(),
     additionalPolicies: z.array(z.string().min(1)).optional(),
+    /**
+     * IAM workload identity template the runtime's agents attest against. The
+     * deploying identity needs iam:PassWorkloadIdentityTemplate on it. Once
+     * deployed it can be replaced with another template but not removed.
+     */
+    workloadIdentityTemplateArn: WorkloadIdentityTemplateArnSchema.optional(),
     /** Enables the CDK-managed Bedrock Managed Agents session role for this runtime. */
     bedrockManagedAgents: z.boolean().optional(),
     authorizerType: RuntimeAuthorizerTypeSchema.optional(),
@@ -603,6 +630,13 @@ export const ProjectRuntimeSchema = z
         path: ["runtimeVersion"],
       });
     }
+    if (data.build === "CodeZip" && !data.entrypoint) {
+      ctx.addIssue({
+        code: "custom",
+        message: "entrypoint is required for CodeZip builds",
+        path: ["entrypoint"],
+      });
+    }
     for (const field of ["dockerfile", "buildContextPath", "customDockerBuildArgs"] as const) {
       if (data.build === "CodeZip" && data[field]) {
         ctx.addIssue({
@@ -658,11 +692,16 @@ export const ProjectRuntimeSchema = z
         });
       }
       const hasByo = efsCount > 0 || s3Count > 0;
-      if (hasByo && data.networkMode !== "VPC") {
+      // The service accepts BYO access-point mounts only in VPC mode, or in PUBLIC mode on V2 (the
+      // public endpoint path). It reads an explicit networkMode (unset is neither) and the effective
+      // platform version (unset runs as V1), so gate on the same explicit PUBLIC + V2 here. See
+      // YggdrasillControlPlaneService VolumeConfigurationValidator.validateByoStorageNetworkMode.
+      const isPublicV2 = data.networkMode === "PUBLIC" && data.platformVersion === "V2";
+      if (hasByo && data.networkMode !== "VPC" && !isPublicV2) {
         ctx.addIssue({
           code: "custom",
           message:
-            "efsAccessPoint and s3FilesAccessPoint filesystem mounts require networkMode: VPC",
+            "efsAccessPoint and s3FilesAccessPoint filesystem mounts require networkMode: VPC, or networkMode: PUBLIC with platformVersion: V2",
           path: ["filesystemConfigurations"],
         });
       }
@@ -681,6 +720,33 @@ export const ProjectRuntimeSchema = z
           code: "custom",
           message: "Filesystem mount paths must be unique",
           path: ["filesystemConfigurations"],
+        });
+      }
+    }
+    const cpuConfigs = data.cpuConfigurations ?? [];
+    if (cpuConfigs.length > 0) {
+      const hasX86 = cpuConfigs.some((c) => c.architecture === "X86_64");
+      if (hasX86 && data.box) {
+        ctx.addIssue({
+          code: "custom",
+          message:
+            "cpuConfigurations with architecture X86_64 is not supported for Box runtimes; Box requires ARM64",
+          path: ["cpuConfigurations"],
+        });
+      }
+      if (hasX86 && data.platformVersion === "V1") {
+        ctx.addIssue({
+          code: "custom",
+          message: "cpuConfigurations with architecture X86_64 requires platformVersion V2",
+          path: ["cpuConfigurations"],
+        });
+      }
+      if (hasX86 && !data.platformVersion) {
+        ctx.addIssue({
+          code: "custom",
+          message:
+            "cpuConfigurations with architecture X86_64 requires platformVersion V2; set --platform-version V2",
+          path: ["cpuConfigurations"],
         });
       }
     }

@@ -77,6 +77,7 @@ function harness(
     processEnv?: NodeJS.ProcessEnv;
     resolveAwsCredentials?: ResolveAwsCredentials;
     platform?: NodeJS.Platform;
+    arch?: string;
   } = {},
 ) {
   const calls: ProcessCall[] = [];
@@ -126,6 +127,8 @@ function harness(
       // Never the real chain in a test: none unless the test gives some.
       resolveAwsCredentials: config.resolveAwsCredentials ?? (async () => undefined),
       ...(config.platform && { platform: config.platform }),
+      // The host's CPU only when a test names one, so the build command does not vary by machine.
+      arch: config.arch ?? "arm64",
     }),
   };
 }
@@ -1017,6 +1020,8 @@ describe("ContainerDevRunner", () => {
         "Dockerfile",
         "-t",
         imageTag(root),
+        "--platform",
+        "linux/arm64",
         ".",
       ]);
       // The box release the image downloads, and the local profile.
@@ -1067,6 +1072,8 @@ describe("ContainerDevRunner", () => {
         "Dockerfile",
         "-t",
         imageTag(root),
+        "--platform",
+        "linux/arm64",
         "--build-arg",
         "BOX_DIST=.box-dev",
         ".",
@@ -1078,6 +1085,42 @@ describe("ContainerDevRunner", () => {
         "# runtime profile\n",
       );
       expect(commandCall(calls, "run").command).toContain("--cap-add");
+    });
+
+    test("builds the image for an x86-64 machine with the x86-64 box build", async () => {
+      const { projectRuntime, root, context } = await boxedScene({
+        dockerfile: "FROM scratch\nARG BOX_DIST=.box-dist\nCOPY ${BOX_DIST}/ /opt/box/\n",
+        profileText:
+          '[agent.filesystem]\nread = ["/usr/local/lib", "/usr/lib/aarch64-linux-gnu"]\n',
+      });
+      let releaseEnv: string | undefined;
+      let stagedProfile: string | undefined;
+      const { calls, runner } = harness({
+        processEnv: credentials,
+        arch: "x64",
+        stream: async function* (command) {
+          if (command[1] === "build") {
+            releaseEnv = await readFile(join(context, ".box-dev", "box-release.env"), "utf8");
+            stagedProfile = await readFile(join(context, ".box-dev", "profile.toml"), "utf8");
+          }
+          yield* [];
+        },
+      });
+
+      await collect(runner.run(input(root, projectRuntime)));
+
+      const build = commandCall(calls, "build").command;
+      expect(build.slice(build.indexOf("--platform"), build.indexOf("--platform") + 2)).toEqual([
+        "--platform",
+        "linux/amd64",
+      ]);
+      expect(releaseEnv).toContain(`BOX_ASSET=${BOX_RELEASE.linuxX64!.asset}\n`);
+      expect(releaseEnv).toContain(`BOX_SHA256=${BOX_RELEASE.linuxX64!.sha256}\n`);
+      // The image's system libraries are in the amd64 multiarch folder.
+      expect(
+        (parseToml(stagedProfile!) as { agent: { filesystem: { read: string[] } } }).agent
+          .filesystem.read,
+      ).toEqual(["/usr/local/lib", "/usr/lib/x86_64-linux-gnu"]);
     });
 
     test("removes .box-dev/ when the image build fails", async () => {

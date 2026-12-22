@@ -29,6 +29,37 @@ const networkConfig = {
   subnets: ["subnet-0123456789abcdef0"],
   securityGroups: ["sg-0123456789abcdef0"],
 };
+describe("runtime entrypoint", () => {
+  const { entrypoint: _codeZipEntrypoint, ...codeZipWithout } = codeZipAgent;
+  const { entrypoint: _containerEntrypoint, ...containerWithout } = containerAgent;
+  const { entrypoint: _prebuiltEntrypoint, ...prebuiltWithout } = prebuiltAgent;
+
+  it.each([
+    ["Container", containerWithout],
+    ["ContainerLocal", { ...containerWithout, build: "ContainerLocal" }],
+    ["Container with containerUri", prebuiltWithout],
+  ])("accepts a %s runtime without an entrypoint", (_label, spec) => {
+    expect(ProjectRuntimeSchema.safeParse(spec).success).toBe(true);
+  });
+
+  it("requires an entrypoint for a CodeZip runtime, with the same message as the CDK", () => {
+    const result = ProjectRuntimeSchema.safeParse(codeZipWithout);
+    expect(result.success).toBe(false);
+    expect(result.error?.issues).toContainEqual(
+      expect.objectContaining({
+        path: ["entrypoint"],
+        message: "entrypoint is required for CodeZip builds",
+      }),
+    );
+  });
+
+  it("still validates an entrypoint a container sets", () => {
+    expect(
+      ProjectRuntimeSchema.safeParse({ ...containerAgent, entrypoint: "App.java" }).success,
+    ).toBe(false);
+  });
+});
+
 describe("runtime custom validation", () => {
   it("validates Dockerfile paths through the shared guard", () => {
     expect(isValidDockerfilePath(".docker/Dockerfile")).toBe(true);
@@ -91,6 +122,84 @@ describe("runtime custom validation", () => {
         false,
       );
     }
+  });
+  it("accepts cpuConfigurations with ARM64", () => {
+    expect(
+      ProjectRuntimeSchema.safeParse({
+        ...codeZipAgent,
+        cpuConfigurations: [{ architecture: "ARM64" }],
+      }).success,
+    ).toBe(true);
+  });
+  it("accepts cpuConfigurations with X86_64 when platformVersion is V2", () => {
+    expect(
+      ProjectRuntimeSchema.safeParse({
+        ...codeZipAgent,
+        platformVersion: "V2",
+        cpuConfigurations: [{ architecture: "X86_64" }],
+      }).success,
+    ).toBe(true);
+  });
+  it("rejects cpuConfigurations with X86_64 when platformVersion is V1", () => {
+    const result = ProjectRuntimeSchema.safeParse({
+      ...codeZipAgent,
+      platformVersion: "V1",
+      cpuConfigurations: [{ architecture: "X86_64" }],
+    });
+    expect(result.success).toBe(false);
+    expect(result.error?.issues.some((i) => i.path.includes("cpuConfigurations"))).toBe(true);
+  });
+  it("rejects cpuConfigurations with X86_64 when platformVersion is absent", () => {
+    const result = ProjectRuntimeSchema.safeParse({
+      ...codeZipAgent,
+      cpuConfigurations: [{ architecture: "X86_64" }],
+    });
+    expect(result.success).toBe(false);
+    expect(result.error?.issues.some((i) => i.path.includes("cpuConfigurations"))).toBe(true);
+  });
+  it("rejects cpuConfigurations with an invalid architecture", () => {
+    expect(
+      ProjectRuntimeSchema.safeParse({
+        ...codeZipAgent,
+        cpuConfigurations: [{ architecture: "x86" }],
+      }).success,
+    ).toBe(false);
+  });
+  it("rejects cpuConfigurations with more than one entry", () => {
+    expect(
+      ProjectRuntimeSchema.safeParse({
+        ...codeZipAgent,
+        platformVersion: "V2",
+        cpuConfigurations: [{ architecture: "ARM64" }, { architecture: "X86_64" }],
+      }).success,
+    ).toBe(false);
+  });
+  it("accepts absent cpuConfigurations", () => {
+    expect(ProjectRuntimeSchema.safeParse(codeZipAgent).success).toBe(true);
+  });
+  it("rejects cpuConfigurations with X86_64 on a Box runtime", () => {
+    const result = ProjectRuntimeSchema.safeParse({
+      ...codeZipAgent,
+      platformVersion: "V2",
+      cpuConfigurations: [{ architecture: "X86_64" }],
+      box: { version: "0.3.3" },
+    });
+    expect(result.success).toBe(false);
+    expect(
+      result.error?.issues.some(
+        (i) => i.path.includes("cpuConfigurations") && i.message.includes("Box"),
+      ),
+    ).toBe(true);
+  });
+  it("accepts ARM64 on a Box runtime", () => {
+    expect(
+      ProjectRuntimeSchema.safeParse({
+        ...codeZipAgent,
+        platformVersion: "V2",
+        cpuConfigurations: [{ architecture: "ARM64" }],
+        box: { version: "0.3.3" },
+      }).success,
+    ).toBe(true);
   });
   it("couples VPC mode and network configuration", () => {
     expect(ProjectRuntimeSchema.safeParse({ ...codeZipAgent, networkMode: "VPC" }).success).toBe(
@@ -247,36 +356,141 @@ describe("runtime custom validation", () => {
       }).success,
     ).toBe(false);
   });
-  it("enforces filesystem counts, VPC dependency, and unique mount paths", () => {
+  // Access-point (EFS / S3 Files) network-mode and platform-version rules, mirroring the service's
+  // VolumeConfigurationValidator: VPC is always allowed; PUBLIC needs V2; anything else is rejected.
+  describe("filesystem access-point mounts", () => {
+    const BYO_NETWORK_MESSAGE =
+      "efsAccessPoint and s3FilesAccessPoint filesystem mounts require networkMode: VPC, or networkMode: PUBLIC with platformVersion: V2";
     const efsAccessPoint = {
       efsAccessPoint: {
         accessPointArn:
           "arn:aws:elasticfilesystem:us-east-1:123456789012:access-point/fsap-0123456789abcdef0",
-        mountPath: "/mnt/data",
+        mountPath: "/mnt/efs",
       },
     };
-    expect(
-      ProjectRuntimeSchema.safeParse({
-        ...codeZipAgent,
-        filesystemConfigurations: [efsAccessPoint],
-      }).success,
-    ).toBe(false);
-    expect(
-      ProjectRuntimeSchema.safeParse({
-        ...codeZipAgent,
-        networkMode: "VPC",
-        networkConfig,
-        filesystemConfigurations: [{ sessionStorage: { mountPath: "/mnt/data/" } }, efsAccessPoint],
-      }).success,
-    ).toBe(false);
-    expect(
-      ProjectRuntimeSchema.safeParse({
-        ...codeZipAgent,
-        filesystemConfigurations: Array.from({ length: 6 }, (_, index) => ({
-          sessionStorage: { mountPath: `/mnt/data${index}` },
-        })),
-      }).success,
-    ).toBe(false);
+    const s3FilesAccessPoint = {
+      s3FilesAccessPoint: {
+        accessPointArn:
+          "arn:aws:s3files:us-east-1:123456789012:file-system/fs-0123456789abcdef01/access-point/fsap-0123456789abcdef1",
+        mountPath: "/mnt/s3",
+      },
+    };
+    const byoCases = [
+      ["efsAccessPoint", efsAccessPoint],
+      ["s3FilesAccessPoint", s3FilesAccessPoint],
+    ] as const;
+    const issues = (overrides: object) =>
+      ProjectRuntimeSchema.safeParse({ ...codeZipAgent, ...overrides }).error?.issues ?? [];
+    const messages = (overrides: object) => issues(overrides).map((issue) => issue.message);
+
+    it.each(byoCases)("accepts a %s mount in PUBLIC mode on V2", (_name, mount) => {
+      expect(
+        ProjectRuntimeSchema.safeParse({
+          ...codeZipAgent,
+          networkMode: "PUBLIC",
+          platformVersion: "V2",
+          filesystemConfigurations: [mount],
+        }).success,
+      ).toBe(true);
+    });
+
+    it.each(byoCases)("accepts a %s mount in VPC mode on any platform version", (_name, mount) => {
+      expect(
+        ProjectRuntimeSchema.safeParse({
+          ...codeZipAgent,
+          networkMode: "VPC",
+          networkConfig,
+          filesystemConfigurations: [mount],
+        }).success,
+      ).toBe(true);
+    });
+
+    it.each(byoCases)("rejects a %s mount in PUBLIC mode on V1", (_name, mount) => {
+      expect(
+        issues({ networkMode: "PUBLIC", platformVersion: "V1", filesystemConfigurations: [mount] }),
+      ).toContainEqual(
+        expect.objectContaining({
+          path: ["filesystemConfigurations"],
+          message: BYO_NETWORK_MESSAGE,
+        }),
+      );
+    });
+
+    it.each(byoCases)("rejects a %s mount when networkMode is omitted", (_name, mount) => {
+      // The service reads an explicit networkMode and treats unset as neither VPC nor PUBLIC, so it
+      // rejects. Unset is not an implicit PUBLIC here.
+      expect(issues({ filesystemConfigurations: [mount] })).toContainEqual(
+        expect.objectContaining({
+          path: ["filesystemConfigurations"],
+          message: BYO_NETWORK_MESSAGE,
+        }),
+      );
+    });
+
+    it("rejects a PUBLIC mount when platformVersion is omitted", () => {
+      // PUBLIC-mode access-point mounts need V2; the service resolves an unset version to V1.
+      expect(
+        issues({ networkMode: "PUBLIC", filesystemConfigurations: [efsAccessPoint] }),
+      ).toContainEqual(
+        expect.objectContaining({
+          path: ["filesystemConfigurations"],
+          message: BYO_NETWORK_MESSAGE,
+        }),
+      );
+    });
+
+    it("caps EFS access points at two", () => {
+      const mounts = Array.from({ length: 3 }, (_, index) => ({
+        efsAccessPoint: { ...efsAccessPoint.efsAccessPoint, mountPath: `/mnt/efs${index}` },
+      }));
+      expect(
+        messages({
+          networkMode: "PUBLIC",
+          platformVersion: "V2",
+          filesystemConfigurations: mounts,
+        }),
+      ).toContain("Maximum 2 efsAccessPoint configurations allowed");
+    });
+
+    it("caps S3 Files access points at two", () => {
+      const mounts = Array.from({ length: 3 }, (_, index) => ({
+        s3FilesAccessPoint: {
+          ...s3FilesAccessPoint.s3FilesAccessPoint,
+          mountPath: `/mnt/s3_${index}`,
+        },
+      }));
+      expect(
+        messages({
+          networkMode: "PUBLIC",
+          platformVersion: "V2",
+          filesystemConfigurations: mounts,
+        }),
+      ).toContain("Maximum 2 s3FilesAccessPoint configurations allowed");
+    });
+
+    it("allows at most one sessionStorage configuration", () => {
+      expect(
+        messages({
+          filesystemConfigurations: [
+            { sessionStorage: { mountPath: "/mnt/a" } },
+            { sessionStorage: { mountPath: "/mnt/b" } },
+          ],
+        }),
+      ).toContain("Maximum 1 sessionStorage configuration allowed");
+    });
+
+    it("rejects mounts that reuse a mount path across types", () => {
+      expect(
+        messages({
+          networkMode: "PUBLIC",
+          platformVersion: "V2",
+          filesystemConfigurations: [
+            { sessionStorage: { mountPath: "/mnt/efs/" } },
+            efsAccessPoint,
+          ],
+        }),
+      ).toContain("Filesystem mount paths must be unique");
+    });
   });
   it("applies the CodeBuild security-group cap only to container builds", () => {
     const securityGroups = Array.from(
@@ -310,6 +524,32 @@ describe("runtime custom validation", () => {
     expect(ProjectRuntimeSchema.safeParse({ ...codeZipAgent, ...vpc }).success).toBe(true);
     expect(ProjectRuntimeSchema.safeParse({ ...prebuiltAgent, ...vpc }).success).toBe(true);
     expect(ProjectRuntimeSchema.safeParse(containerAgent).success).toBe(true);
+  });
+  it("accepts workload identity templates owned by an account or an organization, in any partition", () => {
+    for (const arn of [
+      "arn:aws:iam::123456789012:workload-identity-template/MyTemplate",
+      "arn:aws-cn:iam::123456789012:workload-identity-template/path/to/My.Template@v1",
+      "arn:aws-us-gov:iam::o-a1b2c3d4e5:workload-identity-template/MyTemplate",
+    ]) {
+      expect(
+        ProjectRuntimeSchema.safeParse({ ...codeZipAgent, workloadIdentityTemplateArn: arn })
+          .success,
+      ).toBe(true);
+    }
+  });
+  it("rejects values that are not workload identity template ARNs", () => {
+    for (const arn of [
+      "arn:aws:iam::123456789012:role/MyRole",
+      "arn:aws:iam:us-west-2:123456789012:workload-identity-template/MyTemplate",
+      "arn:aws:iam::12345:workload-identity-template/MyTemplate",
+      "arn:aws:iam::123456789012:workload-identity-template/",
+      `arn:aws:iam::123456789012:workload-identity-template/${"a".repeat(1000)}`,
+    ]) {
+      expect(
+        ProjectRuntimeSchema.safeParse({ ...codeZipAgent, workloadIdentityTemplateArn: arn })
+          .success,
+      ).toBe(false);
+    }
   });
 });
 

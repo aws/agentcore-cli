@@ -162,6 +162,19 @@ describe("GET /api/resources", () => {
     });
   });
 
+  test("a runtime without an entrypoint still sends the entrypoint field, as an empty string", () => {
+    const spec = ProjectSpecSchema.parse({
+      name: "Demo",
+      version: 2,
+      managedBy: "CDK",
+      runtimes: [{ name: "java_agent", build: "Container", codeLocation: "app/java_agent" }],
+    });
+    const response = handleResources(
+      deps({ project: { name: "Demo", rootPath: "/workspace/demo", spec } }),
+    );
+    expect(JSON.parse(response.body as string).agents[0].entrypoint).toBe("");
+  });
+
   test("returns 404 when there is no project", () => {
     const response = handleResources(deps());
     expect(response.status).toBe(404);

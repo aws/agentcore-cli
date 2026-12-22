@@ -57,7 +57,7 @@ in more detail.
   {{versions.python}}. It constrains `runtimeVersion` in `agentcore.json`:
   the CLI keeps the current version while the range allows it, and only
   replaces it (with the highest allowed) when the range excludes it.
-- Only use packages that publish `aarch64` manylinux wheels (glibc ≤ 2.34).
+- Only use packages that publish `{{wheelArch}}` manylinux wheels (glibc ≤ 2.34).
 - Read resource IDs from environment variables (`MEMORY_<NAME>_ID`,
   `AGENTCORE_GATEWAY_<NAME>_URL`, `CREDENTIAL_<NAME>_NAME`, ...) and handle
   them being missing.
