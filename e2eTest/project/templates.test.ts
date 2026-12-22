@@ -1389,10 +1389,10 @@ async function assertRunsInBox(
  * Checks that the deployed agent's telemetry reached CloudWatch after an invoke in `session`: its
  * OpenTelemetry log records under the runtime's resource in the runtime's log group, and the
  * invoke's trace, found by its session (`agentcore traces runtime list`), with the agent's spans.
- * With `box`, also box's policy records for the agent's calls (unless `policyRecords` is false, for an
- * agent that makes none), and box's spans in that trace: box
- * sends both to CloudWatch (`[telemetry.agentcore]`, `[telemetry.agentcore_traces]`). Box's own
- * start makes a trace of its own, with box's spans only, so the trace is picked by session.
+ * With `box`, also box's policy records for the agent's calls, in the log group and in that trace
+ * (unless `policyRecords` is false, for an agent that makes no call, of which box records nothing).
+ * Box sends them to CloudWatch (`[telemetry.agentcore]`, `[telemetry.agentcore_traces]`). Box's
+ * own start makes a trace of its own, with box's records only, so the trace is picked by session.
  */
 async function assertTelemetry(
   cli: CliRunner,
@@ -1428,51 +1428,84 @@ async function assertTelemetry(
       20 * 1000,
     );
   }
-  const traceId = await retry(
+  // The trace is listed as soon as one of its spans is indexed, and its other spans, from the
+  // agent's exporter and box's, can come later. So list, download and check in one retry: a trace
+  // that is visible but not yet complete, or not yet queryable by `get`, is tried again.
+  const output = join(projectDir, "trace.json");
+  await retry(
     async () => {
-      const listed = parseResult(
-        TracesSchema,
-        await cli.run(
-          ["traces", "runtime", "list", "--name", CREATED_RUNTIME_NAME, "--since", "30m", "--json"],
-          projectDir,
-        ),
+      const list = await cli.run(
+        [
+          "traces",
+          "runtime",
+          "list",
+          "--name",
+          CREATED_RUNTIME_NAME,
+          "--since",
+          "30m",
+          // Box starts traces of its own on the runtime; keep the invoke's in the list.
+          "--limit",
+          "100",
+          "--json",
+        ],
+        projectDir,
       );
+      const listed = parseResult(TracesSchema, list);
       const trace = listed.traces.find((t) => t.sessionId === session);
-      if (!trace) throw new Error(`no trace of session ${session} yet: ${JSON.stringify(listed)}`);
-      return trace.traceId;
+      if (!trace) {
+        throw new Error(`no trace of session ${session} yet:\n${list.stdout}\n${list.stderr}`);
+      }
+      const got = await cli.run(
+        [
+          "traces",
+          "runtime",
+          "get",
+          trace.traceId,
+          "--name",
+          CREATED_RUNTIME_NAME,
+          "--since",
+          "30m",
+          "--output",
+          output,
+          "--json",
+        ],
+        projectDir,
+      );
+      if (got.exitCode !== 0) {
+        throw new Error(`traces get ${trace.traceId} failed:\n${got.stdout}\n${got.stderr}`);
+      }
+      const records = (
+        JSON.parse(await readFile(output, "utf8")) as { "@message"?: unknown }[]
+      ).map((record) => JSON.stringify(record["@message"] ?? record));
+      if (!records.some((record) => record.includes(service))) {
+        throw new Error(
+          `trace ${trace.traceId} has none of the agent's spans (${service}) yet, of ` +
+            `${records.length} records`,
+        );
+      }
+      // Box sends its policy records into the trace of the call they decide, under its own
+      // service (box 0.3.2 or later sends them to the runtime's log group). Box stamps
+      // strands.box.* attributes on the agent's records too, so a match on those proves nothing.
+      if (box && policyRecords && !records.some((record) => record.includes(BOX_SERVICE))) {
+        throw new Error(
+          `trace ${trace.traceId} has none of box's records (${BOX_SERVICE}) yet, of ` +
+            `${records.length} records`,
+        );
+      }
     },
     10 * 60 * 1000,
     30 * 1000,
   );
-  const output = join(projectDir, "trace.json");
-  parseResult(
-    JsonObjectSchema,
-    await cli.run(
-      [
-        "traces",
-        "runtime",
-        "get",
-        traceId,
-        "--name",
-        CREATED_RUNTIME_NAME,
-        "--since",
-        "30m",
-        "--output",
-        output,
-        "--json",
-      ],
-      projectDir,
-    ),
-  );
-  const spans = (JSON.parse(await readFile(output, "utf8")) as { "@message"?: unknown }[]).map(
-    (record) => JSON.stringify(record["@message"] ?? record),
-  );
-  expect(spans.some((span) => span.includes(service))).toBe(true);
-  if (box) expect(spans.some((span) => span.includes("strands.box"))).toBe(true);
 }
 
-/** How long assertTelemetry may wait for CloudWatch, for the timeouts of the tests that call it. */
-const TELEMETRY_TIMEOUT = 20 * 60 * 1000;
+/** The `service.name` of box's own telemetry, which marks a record that box itself sent. */
+const BOX_SERVICE = '"service.name":"strands-box"';
+
+/**
+ * How long assertTelemetry may wait for CloudWatch, for the timeouts of the tests that call it:
+ * its three retries' deadlines (5, 5 and 10 minutes) and the last attempt of each.
+ */
+const TELEMETRY_TIMEOUT = 25 * 60 * 1000;
 
 /** Deploys `projectDir`, runs `scenario`, and tears the stack down even when a step fails. */
 async function deployed(
