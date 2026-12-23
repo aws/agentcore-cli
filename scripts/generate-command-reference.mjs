@@ -184,7 +184,7 @@ function isHelpOption(option) {
   return /(?:^|,\s*)-h\b|--help\b/.test(option.name);
 }
 
-function entryForCommand(path, env) {
+export function entryForCommand(path, env) {
   const parsed = parseHelp(commandHelp(path, env));
   const usagePrefix = expectedUsage(path);
 
