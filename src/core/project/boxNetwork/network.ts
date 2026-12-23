@@ -42,7 +42,12 @@ import type { TomlTable } from "../runtimeProfile/types";
 import type { ParsedProfile } from "./profileParser";
 import { withDeployRegion, type CloudWatchTelemetry, type ThirdPartyTelemetry } from "./telemetry";
 import type { PassthroughGatewayCheck } from "../backends/cdk/compatibility";
-import { projectGatewaysOf, type BoxProjectGateway } from "./projectGateways";
+import {
+  boxGatewayRoutesTarget,
+  boxGatewayTargetNotice,
+  projectGatewaysOf,
+  type BoxProjectGateway,
+} from "./projectGateways";
 import { outboundAuthWords, sameOutboundAuth, targetOutboundAuth } from "./projectSpec";
 import {
   MAX_GATEWAY_TARGETS,
@@ -519,6 +524,11 @@ function hostTargets(
         `${PROJECT_SPEC_PLACE}: build keeps the gateway target '${target.name}' as yours, ` +
           `because it ${kept}, which build does not write. Build does not change or remove it. ` +
           "Remove the target if build wrote it before and you do not use it.",
+      );
+    } else if (!isManaged(target) && !boxGatewayRoutesTarget(target)) {
+      warnings.push(
+        `${PROJECT_SPEC_PLACE}: ` +
+          `${boxGatewayTargetNotice(project.gateway, project.runtime.name, profilePath, target)}.`,
       );
     }
     const changed = recorded?.has(target.name) ? unmanagedShape(target) : undefined;

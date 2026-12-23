@@ -10,6 +10,8 @@ import { serializeRuntimeProfile } from "../runtimeProfile/serialize";
 import type { TomlTable } from "../runtimeProfile/types";
 import { AGENTCORE_PACK_PATH, renderAgentCorePack } from "../templates/boxProfile";
 import {
+  boxGatewayRoutesTarget,
+  boxGatewayTargetNotice,
   customJwtGatewayNotice,
   gatewayNotices,
   httpTargetsNotice,
@@ -254,4 +256,54 @@ describe("the box on PATH", () => {
     },
     120_000,
   );
+});
+
+describe("boxGatewayTargetNotice", () => {
+  const profile = ".box/agent/local/profile.toml";
+
+  test("routes only a passthrough target with an endpoint", () => {
+    expect(
+      boxGatewayRoutesTarget({
+        targetType: "passthrough",
+        passthrough: { endpoint: "https://a.example.com" },
+      } as never),
+    ).toBe(true);
+    expect(
+      boxGatewayRoutesTarget({
+        targetType: "passthrough",
+        passthrough: { gateway: "tools" },
+      } as never),
+    ).toBe(false);
+    for (const targetType of ["mcpServer", "lambda", "httpRuntime", "connector", "openApiSchema"]) {
+      expect(boxGatewayRoutesTarget({ targetType } as never)).toBe(false);
+    }
+  });
+
+  test("says the box cannot call a target with no route, and names the profile", () => {
+    const notice = boxGatewayTargetNotice("agent-box-egress", "agent", profile, {
+      name: "fn",
+      targetType: "lambda",
+    } as never);
+    expect(notice).toBe(
+      "'agent-box-egress' is the Box gateway of runtime 'agent', whose agent runs in a box, and " +
+        "the box cannot call its lambda target 'fn': on AgentCore Runtime, build gives the box a " +
+        "route only to a passthrough target with an endpoint. To let the agent call a host or a " +
+        'tool, add an [egress.<name>] entry for a host, or an [mcp.<name>] server with type = "http" ' +
+        "for a remote MCP server, to .box/agent/local/profile.toml, and permit it in that profile's " +
+        "policy. Build then makes the Box gateway target for it",
+    );
+  });
+
+  test("says the policy decides the host of a passthrough target", () => {
+    const notice = boxGatewayTargetNotice("agent-box-egress", "agent", profile, {
+      name: "api",
+      targetType: "passthrough",
+      passthrough: { endpoint: "https://api.example.com:8443" },
+    } as never);
+    expect(notice).toContain(
+      "The box calls api.example.com:8443 through the target 'api' only when the policy of " +
+        ".box/agent/local/profile.toml permits api.example.com:8443.",
+    );
+    expect(notice).toContain("so you do not need to add them by hand");
+  });
 });
