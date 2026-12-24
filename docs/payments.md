@@ -70,9 +70,14 @@ secret rotation and external reference updates remain supported. Missing source 
 assumed to mean `MANAGED`; Identity validates those updates. Inline secret values use the service's
 managed default without requiring the external-secrets feature; external references still require it.
 
-When a deployment fails, rollback deletes every provider that deployment tried to create, newest
-first. That includes a provider whose create call failed, because a failed or interrupted call can
-still have created it; a provider that is not found is skipped. A provider that cannot be deleted is reported, and the next deploy of the target adopts it.
+The CLI tags each new credential provider with a unique deployment identifier in
+`agentcore:deploy-id`. The deployment role needs permission to tag providers at creation and
+to read their tags with `bedrock-agentcore:ListTagsForResource` during rollback.
+
+If provisioning fails, the CLI checks attempted creates in reverse order, including those whose
+responses were lost. It deletes a provider only when its tag matches this deployment. If the tag
+is missing, differs, or cannot be read, the CLI leaves the provider in place. Review any skipped
+providers before retrying. Providers that no longer exist are skipped.
 Existing providers are never deleted by rollback, and their successful updates are not restored.
 The CLI never creates or deletes customer-owned external secrets.
 
