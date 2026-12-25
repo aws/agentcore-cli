@@ -13,6 +13,7 @@ export const OnlineEvalConfigNameSchema = z
 export const OnlineEvalEvaluatorsSchema = z
   .array(z.string().min(1))
   .max(ONLINE_EVAL_MAX_EVALUATORS, "At most 10 evaluators may be selected");
+export const OnlineEvalSessionTimeoutMinutesSchema = z.number().int().min(1).max(1440);
 export const OnlineEvalConfigSchema = z
   .object({
     name: OnlineEvalConfigNameSchema,
@@ -22,6 +23,7 @@ export const OnlineEvalConfigSchema = z
     serviceNames: z.array(z.string().min(1)).min(1).optional(),
     evaluators: OnlineEvalEvaluatorsSchema.min(1, "At least one evaluator is required"),
     samplingRate: z.number().min(0.01).max(100),
+    sessionTimeoutMinutes: OnlineEvalSessionTimeoutMinutesSchema.optional(),
     description: z.string().max(200).optional(),
     enableOnCreate: z.boolean().optional(),
     tags: TagsSchema.optional(),
