@@ -182,6 +182,7 @@ function harness(options: HarnessOptions = {}) {
   const handler = createDevProjectHandler({
     io: io.io,
     harness: harnessClient,
+    memory: core.memory,
     runners: { CodeZip: codeZip.runner, Container: container.runner },
     loadDevEnvironment:
       options.loadEnvironment ??
@@ -242,6 +243,7 @@ function harness(options: HarnessOptions = {}) {
     legacyDeployments,
     resolutions,
     harnessClient,
+    core,
     io,
     ui,
     watchers,
@@ -818,6 +820,136 @@ describe("project dev Inspector UI mode", () => {
       const { pending } = await runUi(subject);
 
       expect(subject.ui.starts).toEqual([{ port: 8081 }]);
+
+      process.emit("SIGINT", "SIGINT");
+      await pending.catch(() => undefined);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test("exposes harness-managed Memory and its records in the Inspector", async () => {
+    const root = await mkdtemp(join(tmpdir(), "agentcore-harness-memory-"));
+    try {
+      await mkdir(join(root, "harnesses", "support"), { recursive: true });
+      await writeFile(
+        join(root, "harnesses", "support", "harness.yaml"),
+        [
+          "name: support",
+          "model:",
+          "  bedrockModelConfig:",
+          "    modelId: amazon.nova-lite-v1:0",
+          "memory:",
+          "  managedMemoryConfiguration: {}",
+          "",
+        ].join("\n"),
+      );
+      const configuredProject = harnessProject();
+      configuredProject.rootPath = root;
+      const subject = harness({ project: configuredProject });
+      const memoryArn =
+        "arn:aws:bedrock-agentcore:eu-west-1:111122223333:memory/harness_memory-123";
+      subject.harnessClient.setGetResponse({
+        harness: {
+          arn: "arn:aws:bedrock-agentcore:eu-west-1:111122223333:harness/test",
+          memory: { managedMemoryConfiguration: { arn: memoryArn } },
+        },
+      } as GetHarnessResponse);
+      subject.core.memory.setGetResponse({
+        memory: {
+          id: "harness_memory-123",
+          arn: memoryArn,
+          name: "harness-memory",
+          eventExpiryDuration: 30,
+          strategies: [{ type: "SEMANTIC", namespaceTemplates: ["/users/{actorId}"] }],
+        },
+      } as never);
+      subject.core.memory.setListMemoryRecordsResponse({
+        memoryRecordSummaries: [
+          {
+            memoryRecordId: "record-1",
+            content: { text: "Adithya prefers concise explanations." },
+            memoryStrategyId: "semantic-strategy",
+            namespaces: ["/users/ada"],
+            createdAt: new Date("2026-12-12T00:00:00.000Z"),
+          },
+        ],
+      });
+      subject.core.memory.setRetrieveMemoryRecordsResponse({
+        memoryRecordSummaries: [
+          {
+            memoryRecordId: "record-2",
+            content: { text: "The matching preference." },
+            memoryStrategyId: "semantic-strategy",
+            namespaces: ["/users/ada"],
+            createdAt: new Date("2026-12-12T00:00:00.000Z"),
+            score: 0.91,
+          },
+        ],
+      });
+
+      const { pending } = await runUi(subject);
+
+      const resourcesResponse = await inspectorRequest({ subject, url: "/api/resources" });
+      const resources = JSON.parse(String(resourcesResponse.body)) as {
+        memories: { name: string; id: string; arn: string; deploymentStatus: string }[];
+      };
+      expect(resources.memories).toContainEqual(
+        expect.objectContaining({
+          name: "harness-memory",
+          id: "harness_memory-123",
+          arn: memoryArn,
+          deploymentStatus: "deployed",
+        }),
+      );
+
+      const recordsResponse = await inspectorRequest({
+        subject,
+        url: "/api/memory?memoryName=harness-memory&namespace=%2Fusers%2Fada",
+      });
+      expect(JSON.parse(String(recordsResponse.body))).toEqual({
+        success: true,
+        records: [
+          {
+            memoryRecordId: "record-1",
+            content: "Adithya prefers concise explanations.",
+            memoryStrategyId: "semantic-strategy",
+            namespaces: ["/users/ada"],
+            createdAt: "2026-12-12T00:00:00.000Z",
+          },
+        ],
+      });
+
+      const searchResponse = await inspectorRequest({
+        subject,
+        url: "/api/memory/search",
+        body: {
+          memoryName: "harness-memory",
+          namespace: "/users/ada",
+          searchQuery: "preference",
+        },
+      });
+      expect(JSON.parse(String(searchResponse.body))).toEqual({
+        success: true,
+        records: [
+          {
+            memoryRecordId: "record-2",
+            content: "The matching preference.",
+            memoryStrategyId: "semantic-strategy",
+            namespaces: ["/users/ada"],
+            createdAt: "2026-12-12T00:00:00.000Z",
+            score: 0.91,
+          },
+        ],
+      });
+      expect(
+        subject.core.memory.calls.some(
+          (call) =>
+            call.method === "getMemory" &&
+            call.args[0] === "harness_memory-123" &&
+            call.args[1] === "full",
+        ),
+      ).toBe(true);
 
       process.emit("SIGINT", "SIGINT");
       await pending.catch(() => undefined);
