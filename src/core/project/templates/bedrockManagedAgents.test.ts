@@ -98,10 +98,13 @@ test("Bedrock Managed Agents assets preserve the environment and lifecycle contr
   expect(pyproject).toContain("[tool.uv]\npackage = false");
   expect(pyproject).toContain('requires-python = ">=3.12"');
 
-  // BMA calls this protocol, and the server translates its failures into HTTP 200 bodies.
+  // BMA calls this protocol, and the server answers its failures with their real HTTP status.
   expect(server).toContain(`BMA_VERSION = "${version}"`);
   expect(server).toContain('BMA_REMOTE_SERVICE = "bedrock"');
-  expect(server).toContain('f"https://{BMA_REMOTE_SERVICE}.{region}.amazonaws.com/openai"');
+  expect(server).toContain('f"https://{BMA_REMOTE_SERVICE}.{AWS_REGION}.amazonaws.com"');
+  expect(server).toContain('relay_endpoint(request.get("endpoint") or f"{RELAY_ORIGIN}/openai")');
+  expect(server).toContain('endpoint = relay_endpoint(attachment["endpoint"])');
+  expect(server).toContain("return HTTPStatus.FORBIDDEN, RELAY_NOT_ALLOWED");
   expect(server).toContain("PROTOCOL_VERSION = 1");
   expect(server).toContain('"activate": self.activate');
   expect(server).toContain('"renew_turn_lease": self.renew_turn_lease');
@@ -109,8 +112,8 @@ test("Bedrock Managed Agents assets preserve the environment and lifecycle contr
   expect(server).toContain('"disconnect": lambda _: self.disconnect()');
   expect(server).toContain('if self.path == "/ping":');
   expect(server).toContain('if self.path != "/invocations":');
-  expect(server).toContain("self.send_response(HTTPStatus.OK)");
-  expect(server).toContain('"status_code": int(status)');
+  expect(server).toContain("self.send_response(status)");
+  expect(server).toContain('"invocation_failed"');
   expect(server).toContain('"workspace_directory": directory');
   expect(server).toContain('workspace = Path(attachment["workspace_directory"])');
   expect(server).toContain("cwd=workspace");

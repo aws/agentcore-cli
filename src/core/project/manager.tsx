@@ -2083,6 +2083,7 @@ export class FsProjectManager implements ProjectManager {
     // A target `agentcore migrate` hasn't finished with still has its v0 logical
     // IDs; every deploy path (CLI, TUI, harness dev) comes through here.
     await assertNoPendingMigration(project.rootPath, input.target);
+    await assertBmaTemplateCurrent(project.rootPath, project.spec);
     const targetsPath = join(project.rootPath, "agentcore", "aws-targets.json");
     const fileExists = existsSync(targetsPath);
     const targets = await this.listTargets(project);
@@ -2130,7 +2131,6 @@ export class FsProjectManager implements ProjectManager {
 
     // Box runs only on AgentCore Runtime V2, so stop before the sync rewrites agentcore.json.
     assertRuntimeV2RegionSupported(project.spec, target);
-    await assertBmaTemplateCurrent(project.rootPath, project.spec);
 
     // Synth reads agentcore.json, so it is brought up to date with the code
     // first; only once the target is known, so a bad --target rewrites nothing.
