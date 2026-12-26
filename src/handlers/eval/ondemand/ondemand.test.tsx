@@ -54,8 +54,12 @@ type QueryFailureStatus = "Failed" | "Cancelled" | "Timeout";
 
 type LogsOptions = {
   malformedRows?: ResultField[][];
+  rows?: ResultField[][];
   missingRuntimeLogGroup?: boolean;
   status?: QueryFailureStatus;
+  evaluatorLevel?: "SESSION" | "TRACE" | "TOOL_CALL";
+  groundTruth?: string;
+  onEvaluate?: () => void;
 };
 
 async function run(args: string[], configure?: (core: TestCoreClient) => void) {
@@ -86,15 +90,20 @@ async function runWithRealCore(options: LogsOptions, logger = createSilentLogger
         return { agentRuntimeId: RUNTIME_ID, agentRuntimeName: "agent-1" };
       }
       if (command instanceof GetEvaluatorCommand) {
-        return { evaluatorId: "Builtin.Helpfulness", level: "SESSION" };
+        return { evaluatorId: "Builtin.Helpfulness", level: options.evaluatorLevel ?? "SESSION" };
       }
       throw new Error(`unexpected control command: ${(command as object).constructor.name}`);
     },
   } as unknown as BedrockAgentCoreControlClient;
 
+  let evaluateCalls = 0;
   const data = {
     send: async (command: unknown) => {
-      if (command instanceof EvaluateCommand) return { evaluationResults: [] };
+      if (command instanceof EvaluateCommand) {
+        evaluateCalls++;
+        options.onEvaluate?.();
+        return { evaluationResults: [] };
+      }
       throw new Error(`unexpected data command: ${(command as object).constructor.name}`);
     },
   } as unknown as BedrockAgentCoreClient;
@@ -114,7 +123,10 @@ async function runWithRealCore(options: LogsOptions, logger = createSilentLogger
       if (command instanceof GetQueryResultsCommand) {
         return {
           status: options.status ?? "Complete",
-          results: command.input.queryId === "runtime-query" ? (options.malformedRows ?? []) : [],
+          results:
+            command.input.queryId === "runtime-query"
+              ? (options.rows ?? options.malformedRows ?? [])
+              : [],
         };
       }
       throw new Error(`unexpected logs command: ${(command as object).constructor.name}`);
@@ -152,9 +164,11 @@ async function runWithRealCore(options: LogsOptions, logger = createSilentLogger
     "Builtin.Helpfulness",
     "--session-ids",
     "session-1",
+    ...(options.groundTruth !== undefined ? ["--ground-truth", options.groundTruth] : []),
     "--region",
     "us-west-2",
   ]);
+  return { stdout: io.stdout(), stderr: io.stderr(), evaluateCalls };
 }
 
 function telemetryRow(sessionId: string, message: string): ResultField[] {
@@ -444,5 +458,80 @@ describe("eval ondemand evaluate telemetry failures", () => {
     await runWithRealCore({ malformedRows: rows }, logger);
 
     expect(warnings).toEqual(["skipping malformed telemetry records"]);
+  });
+
+  test("warns on stderr when ground truth references an unused session and keeps stdout valid JSON", async () => {
+    const rows = [
+      telemetryRow(
+        "session-1",
+        JSON.stringify({ kind: "SERVER", traceId: "trace-1", spanId: "span-1" }),
+      ),
+    ];
+    const groundTruth = JSON.stringify([
+      {
+        context: { spanContext: { sessionId: "other-session" } },
+        expectedResponse: { text: "ok" },
+      },
+    ]);
+
+    const { stdout, stderr, evaluateCalls } = await runWithRealCore({ rows, groundTruth });
+
+    expect(stderr).toContain("warning:");
+    expect(stderr).toContain("other-session");
+    expect(JSON.parse(stdout)).toEqual({
+      sessionsRequested: 1,
+      sessionsEvaluated: 0,
+      results: [],
+    });
+    expect(evaluateCalls).toBe(1);
+  });
+
+  test("warns on stderr and makes no Evaluate call when a session has no tool-call spans for TOOL_CALL", async () => {
+    const rows = [
+      telemetryRow(
+        "session-1",
+        JSON.stringify({ kind: "SERVER", traceId: "trace-1", spanId: "span-1" }),
+      ),
+    ];
+    const groundTruth = JSON.stringify([
+      { context: { spanContext: { sessionId: "session-1" } }, expectedResponse: { text: "ok" } },
+    ]);
+
+    const { stdout, stderr, evaluateCalls } = await runWithRealCore({
+      evaluatorLevel: "TOOL_CALL",
+      rows,
+      groundTruth,
+    });
+
+    expect(stderr).toContain("warning:");
+    expect(stderr).toContain("session-1");
+    expect(JSON.parse(stdout)).toEqual({
+      sessionsRequested: 1,
+      sessionsEvaluated: 0,
+      results: [],
+    });
+    expect(evaluateCalls).toBe(0);
+  });
+
+  test("rejects on-demand --ground-truth '[null]' naming --ground-truth and entry 0", async () => {
+    let evaluateCalls = 0;
+    const rows = [
+      telemetryRow(
+        "session-1",
+        JSON.stringify({ kind: "SERVER", traceId: "trace-1", spanId: "span-1" }),
+      ),
+    ];
+
+    const error = await runWithRealCore({
+      rows,
+      groundTruth: "[null]",
+      onEvaluate: () => {
+        evaluateCalls++;
+      },
+    }).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(InputValidationError);
+    expect((error as Error).message).toMatch(/--ground-truth.*entry 0/);
+    expect(evaluateCalls).toBe(0);
   });
 });

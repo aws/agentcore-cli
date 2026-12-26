@@ -4,7 +4,7 @@ import { JsonRendererKey } from "../../../../tui";
 import { SourceResolver, type AppIO } from "../../../../io";
 import type { Core } from "../../../types";
 import type { SessionMetadataShape } from "@aws-sdk/client-bedrock-agentcore";
-import { coreOptsFromCtx, parseJsonFlag } from "../../../utils";
+import { coreOptsFromCtx, parseJsonArrayFlag } from "../../../utils";
 import { SessionSource } from "../../sessionSource";
 import { BatchOutputConfig } from "../outputConfig";
 
@@ -84,12 +84,11 @@ export const createEvaluateBatchEvaluationHandler = (core: Core, io: AppIO) =>
       const resolver = new SourceResolver({ stdin: io.stdin });
       const source = await SessionSource.resolve(flags, resolver);
 
-      const groundTruth = parseJsonFlag<SessionMetadataShape[]>(
-        "ground-truth",
-        await resolver.resolveText("ground-truth", flags["ground-truth"]),
-      );
+      const rawGroundTruth = await resolver.resolveText("ground-truth", flags["ground-truth"]);
 
       const outputConfig = await BatchOutputConfig.resolve(flags["output-config"], resolver);
+
+      const groundTruth = parseJsonArrayFlag<SessionMetadataShape>("ground-truth", rawGroundTruth);
 
       const response = await core.eval.startBatchEvaluation(
         {
