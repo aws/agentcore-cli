@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { runInNewContext } from "node:vm";
-import { stringifyJson } from "./jsonText";
+import { reformatJson, stringifyJson } from "./jsonText";
 
 describe("stringifyJson", () => {
   test("returns JSON.stringify output for values without a BigInt", () => {
@@ -94,5 +94,26 @@ describe("stringifyJson", () => {
     const value: { n: bigint; self?: unknown } = { n: 1n };
     value.self = value;
     expect(() => stringifyJson(value)).toThrow(TypeError);
+  });
+});
+
+describe("reformatJson", () => {
+  test.each([undefined, 2])("matches JSON.stringify layout with spacing %s", (space) => {
+    const text =
+      '{ "a" : [1, 2.5, -3, true, null, "x, y: [z]", {}, [ ], { "b": { "c": "q\\"uote" } }],\n "e": "" }';
+    expect(reformatJson(text, space)).toBe(JSON.stringify(JSON.parse(text), null, space));
+  });
+
+  test.each([undefined, 2])("keeps integers above 2^53 with spacing %s", (space) => {
+    const expected = space
+      ? '{\n  "id": 1750000000000000001,\n  "ids": [\n    9007199254740993\n  ]\n}'
+      : '{"id":1750000000000000001,"ids":[9007199254740993]}';
+    expect(reformatJson('{"id":1750000000000000001,"ids":[ 9007199254740993 ]}', space)).toBe(
+      expected,
+    );
+  });
+
+  test("throws on invalid JSON", () => {
+    expect(() => reformatJson("{not json")).toThrow();
   });
 });
