@@ -2,17 +2,13 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  ExportLogsServiceRequest,
-  ExportTraceServiceRequest,
-  type OtelCollector,
-  startOtelCollector,
-} from "./collector";
+import { type OtelCollector, startOtelCollector } from "./collector";
+import { encodeExportLogsServiceRequest, encodeExportTraceServiceRequest } from "./otlpProtobuf";
 
 const TRACE_ID_HEX = "0123456789abcdef0123456789abcdef";
 
 function protobufTracePayload(): Uint8Array {
-  const message = ExportTraceServiceRequest.fromObject({
+  return encodeExportTraceServiceRequest({
     resourceSpans: [
       {
         resource: { attributes: [{ key: "service.name", value: { stringValue: "proto-agent" } }] },
@@ -34,11 +30,10 @@ function protobufTracePayload(): Uint8Array {
       },
     ],
   });
-  return ExportTraceServiceRequest.encode(message).finish();
 }
 
 function protobufLogsPayload(): Uint8Array {
-  const message = ExportLogsServiceRequest.fromObject({
+  return encodeExportLogsServiceRequest({
     resourceLogs: [
       {
         resource: { attributes: [{ key: "service.name", value: { stringValue: "proto-agent" } }] },
@@ -57,7 +52,6 @@ function protobufLogsPayload(): Uint8Array {
       },
     ],
   });
-  return ExportLogsServiceRequest.encode(message).finish();
 }
 
 let directory: string;
