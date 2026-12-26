@@ -12,7 +12,8 @@ dependencies = [
 # The dependencies of client.py. The image build runs `uv sync --no-dev`.
 [dependency-groups]
 dev = [
-    "aws-bedrock-token-generator>=1.1.0",
+    "botocore",
+    "httpx",
     "openai>=3.16.2",
 ]
 

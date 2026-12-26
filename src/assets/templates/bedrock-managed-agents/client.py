@@ -2,26 +2,39 @@
 
 import argparse
 import json
+from collections.abc import Generator
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit, urlunsplit
 
-from aws_bedrock_token_generator import provide_token
+import httpx
+from botocore.auth import SigV4Auth
+from botocore.awsrequest import AWSRequest
+from botocore.session import Session
 from openai import NotFoundError, OpenAI
 
-BMA_MODEL_ID = "openai.gpt-5.6-luna"
+BMA_MODEL_ID = "global.openai.gpt-5.6-luna"
 WORKSPACE_DIRECTORY = "/home/app/workspace"
 CAPABILITY_DIRECTORIES = ["/opt/bma/plugins"]
 TURN_END = ("completed", "failed", "cancelled")
 TOOL_CALLS = ("mcp_call", "function_call", "web_search_call")
 
 
-def mcp_server_url(gateway_url: str) -> str:
-    """Turn a bare Gateway origin into its MCP endpoint."""
-    parsed = urlsplit(gateway_url)
-    if parsed.path not in ("", "/"):
-        return gateway_url
-    return urlunsplit(parsed._replace(path="/mcp"))
+class BedrockAuth(httpx.Auth):
+    requires_request_body = True
+
+    def __init__(self, region: str) -> None:
+        self.region = region
+        self.credentials = Session().get_credentials()
+
+    def auth_flow(self, request: httpx.Request) -> Generator[httpx.Request, httpx.Response, None]:
+        headers = {"content-type": request.headers.get("content-type", "application/json")}
+        signed = AWSRequest(
+            method=request.method, url=str(request.url), data=request.content, headers=headers
+        )
+        SigV4Auth(self.credentials.get_frozen_credentials(), "bedrock", self.region).add_auth(signed)
+        request.headers.pop("authorization", None)
+        request.headers.update(dict(signed.headers))
+        yield request
 
 
 def deployed_session_role(runtime_arn: str) -> str:
@@ -76,7 +89,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--gateway",
-        help="The Gateway URL from `agentcore deploy`; a bare origin uses its /mcp endpoint.",
+        help="The Gateway ARN from `agentcore status`.",
     )
     parser.add_argument(
         "--role-arn",
@@ -89,8 +102,9 @@ def main() -> None:
     region = args.runtime.split(":")[3]
 
     with OpenAI(
-        api_key=lambda: provide_token(region=region),
-        base_url=f"https://bedrock-mantle.{region}.api.aws/openai/v1",
+        api_key="unused",
+        base_url=f"https://bedrock.{region}.amazonaws.com/openai/v1",
+        http_client=httpx.Client(auth=BedrockAuth(region)),
     ) as client:
         sessions = client.beta.agents.sessions
         session_id = args.session_id
@@ -129,18 +143,9 @@ def main() -> None:
             if args.gateway:
                 # Bedrock Managed Agents calls Gateway with IAM from the service side.
                 agent["tools"] = [
-                    {
-                        "type": "mcp",
-                        "server_label": "team_tools",
-                        "required": True,
-                        "connection_origin": "service",
-                        "transport": {"type": "http", "server_url": mcp_server_url(args.gateway)},
-                    }
+                    {"type": "mcp", "server_label": "team_tools", "connector_id": args.gateway}
                 ]
-                args.input += (
-                    " Then use the Gateway's documentation and runbook tools to explain"
-                    " how to investigate an MCP connection failure. Cite your sources."
-                )
+                args.input += " Then list the tools that the Gateway gives you."
             events = sessions.create(
                 agent=agent,
                 environment={

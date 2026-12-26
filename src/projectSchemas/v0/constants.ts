@@ -68,7 +68,7 @@ export const SDK_MODEL_PROVIDER_MATRIX: Record<SDKFramework, readonly ModelProvi
   GoogleADK: ['Gemini'] as const,
   OpenAIAgents: ['OpenAI'] as const,
   VercelAI: ['Bedrock', 'Anthropic', 'OpenAI', 'Gemini'] as const,
-  // BMA runs no model in the runtime: Bedrock Managed Agents (Mantle) runs Codex and calls in.
+  // BMA runs no model in the runtime: Bedrock Managed Agents runs Codex and calls in.
   BedrockManagedAgents: ['Bedrock'] as const,
 };
 

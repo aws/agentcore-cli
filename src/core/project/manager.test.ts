@@ -1850,6 +1850,50 @@ describe("FsProjectManager.addResource", () => {
       });
     });
 
+    test("deploy refuses a Bedrock Managed Agents runtime from an earlier template", async () => {
+      await inTempDirectory();
+      const { subject, project, deployCalls } = await projectWithTarget(
+        "us-east-1",
+        undefined,
+        BEDROCK_MANAGED_AGENTS,
+      );
+      const runtime = project.spec.runtimes[0]!;
+      await writeFile(
+        join(project.rootPath, runtime.codeLocation, "bma-acr-policy.json"),
+        JSON.stringify({
+          Version: "2012-10-17",
+          Statement: [
+            {
+              Effect: "Allow",
+              Action: ["bedrock-mantle:RegisterEnvironment", "bedrock-mantle:ConnectEnvironment"],
+              Resource: "arn:*:bedrock-mantle:*:*:project/*",
+            },
+          ],
+        }),
+      );
+
+      const { error } = await deployOutcome(subject, project);
+      expect(error).toBeInstanceOf(ProjectStateError);
+      expect(String(error)).toContain(
+        `'${runtime.name}' (${runtime.codeLocation}/bma-acr-policy.json)`,
+      );
+      expect(String(error)).toContain("Update a project from an earlier template");
+      expect(deployCalls).toEqual([]);
+    });
+
+    test("deploy proceeds for a Bedrock Managed Agents runtime from the current template", async () => {
+      await inTempDirectory();
+      const { subject, project, deployCalls } = await projectWithTarget(
+        "us-east-1",
+        undefined,
+        BEDROCK_MANAGED_AGENTS,
+      );
+
+      const { error } = await deployOutcome(subject, project);
+      expect(error).toBeUndefined();
+      expect(deployCalls).toHaveLength(1);
+    });
+
     test("deploy to a China target hard-fails a Bedrock Managed Agents runtime", async () => {
       await inTempDirectory();
       const { subject, project, deployCalls } = await projectWithTarget(
