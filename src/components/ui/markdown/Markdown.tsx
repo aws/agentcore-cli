@@ -17,14 +17,28 @@ interface InlineToken {
   url?: string;
 }
 
+// CommonMark's flanking rule, reduced to whitespace: a `*` run followed by whitespace cannot open
+// emphasis and one preceded by whitespace cannot close it, so `2 * 3 * 4` keeps its asterisks.
+function isWhitespace(ch: string | undefined): boolean {
+  return ch === undefined || /\s/.test(ch);
+}
+
+function findCloser(line: string, marker: string, from: number): number {
+  let end = line.indexOf(marker, from);
+  while (end !== -1 && isWhitespace(line[end - 1])) {
+    end = line.indexOf(marker, end + 1);
+  }
+  return end;
+}
+
 function parseInline(line: string): InlineToken[] {
   const tokens: InlineToken[] = [];
   let i = 0;
 
   while (i < line.length) {
     // Bold
-    if (line.startsWith("**", i)) {
-      const end = line.indexOf("**", i + 2);
+    if (line.startsWith("**", i) && !isWhitespace(line[i + 2])) {
+      const end = findCloser(line, "**", i + 2);
       if (end !== -1) {
         tokens.push({ type: "bold", text: line.slice(i + 2, end) });
         i = end + 2;
@@ -41,8 +55,8 @@ function parseInline(line: string): InlineToken[] {
       }
     }
     // Italic
-    if (line[i] === "*" && line[i + 1] !== "*") {
-      const end = line.indexOf("*", i + 1);
+    if (line[i] === "*" && line[i + 1] !== "*" && !isWhitespace(line[i + 1])) {
+      const end = findCloser(line, "*", i + 1);
       if (end !== -1) {
         tokens.push({ type: "italic", text: line.slice(i + 1, end) });
         i = end + 1;
