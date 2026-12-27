@@ -15,6 +15,18 @@ describe("parseTimeString", () => {
     expect(parseTimeString("now", now)).toBe(1_700_000_000_000);
   });
 
+  test("accepts both Date range boundaries", () => {
+    expect(parseTimeString("100000000d", () => 0)).toBe(-8_640_000_000_000_000);
+    expect(parseTimeString("8640000000000000", now)).toBe(8_640_000_000_000_000);
+  });
+
+  test.each(["999999999999d", "8640000000000001", "9".repeat(310), `${"9".repeat(310)}d`])(
+    "rejects out-of-range or non-finite timestamps: %s",
+    (input) => {
+      expect(() => parseTimeString(input, now)).toThrow(InputValidationError);
+    },
+  );
+
   test("rejects empty and invalid values with typed guidance", () => {
     expect(() => parseTimeString(" ", now)).toThrow(InputValidationError);
     expect(() => parseTimeString("5x", now)).toThrow('Invalid time string: "5x"');
