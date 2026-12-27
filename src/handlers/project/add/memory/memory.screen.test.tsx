@@ -75,7 +75,8 @@ describe("project add memory wizard", () => {
     expect(review).toContain("event retention 30 days");
     await r.press("return");
 
-    await waitForText(r.lastFrame, "added memory 'orders_memory' to 'TestProject'");
+    // Writing agentcore.json can take over a second on the Windows runner.
+    await waitForText(r.lastFrame, "added memory 'orders_memory' to 'TestProject'", 5000);
     expect(r.lastFrame()).toContain("[enter] go back");
 
     // The strategies carry the same namespaces `--strategies SEMANTIC,EPISODIC`

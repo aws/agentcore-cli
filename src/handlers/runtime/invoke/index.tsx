@@ -17,8 +17,10 @@ import {
 import { writeRuntimeInvokeResponse } from "./response";
 import { RuntimeInvokeLaunchContextKey } from "./launchContext";
 import { invokeRuntimeTarget } from "./operation";
+import { PaymentInvokeContext } from "./paymentContext";
 
 export const invokeRuntimeFlags = [
+  ...PaymentInvokeContext.flags,
   flag("id", "the ID of the Runtime", runtimeIdSchema),
   flag("payload", "the inline payload to send", z.string().optional(), {
     sensitive: true,
@@ -55,6 +57,19 @@ export const createInvokeRuntimeHandler = (core: Core, io: AppIO) =>
     description: "invoke a Runtime",
     flags: invokeRuntimeFlags,
     handle: async (ctx, flags) => {
+      const paymentContext = PaymentInvokeContext.fromFlags(flags);
+      paymentContext.assertContentType(flags["content-type"]);
+      if (
+        paymentContext.enabled &&
+        [
+          flags["mcp-session-id"],
+          flags["mcp-protocol-version"],
+          flags["mcp-method"],
+          flags["mcp-name"],
+        ].some((value) => value !== undefined)
+      ) {
+        throw new InputValidationError("Payment context is not supported for MCP invocation");
+      }
       if (flags.payload === undefined) {
         const hasHeadlessOnlyFlag = Object.entries(flags).some(
           ([name, value]) =>
@@ -116,7 +131,8 @@ export const createInvokeRuntimeHandler = (core: Core, io: AppIO) =>
           {
             runtimeId,
             qualifier: flags.qualifier,
-            payload: sources.payload,
+            payload: paymentContext.apply(sources.payload, flags["content-type"]),
+            paymentContext: paymentContext.enabled,
             contentType: flags["content-type"],
             accept: flags.accept,
             runtimeSessionId: flags["session-id"],

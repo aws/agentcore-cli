@@ -72,6 +72,8 @@ export const NetworkModeSchema = z.enum(["PUBLIC", "VPC"]);
 export type NetworkMode = z.infer<typeof NetworkModeSchema>;
 export const PlatformVersionSchema = z.enum(["V1", "V2"]);
 export type PlatformVersion = z.infer<typeof PlatformVersionSchema>;
+export const CpuArchitectureSchema = z.enum(["ARM64", "X86_64"]);
+export type CpuArchitecture = z.infer<typeof CpuArchitectureSchema>;
 export const VPC_ID_PATTERN = /^vpc-(?:[0-9a-f]{8}|[0-9a-f]{17})$/;
 export const SUBNET_ID_PATTERN = /^subnet-(?:[0-9a-f]{8}|[0-9a-f]{17})$/;
 export const SECURITY_GROUP_ID_PATTERN = /^sg-(?:[0-9a-f]{8}|[0-9a-f]{17})$/;
@@ -130,6 +132,14 @@ export const ContainerUriSchema = z
       fail("containerUri digest must be sha256:<64 hex digits> or sha512:<128 hex digits>");
     }
   });
+/**
+ * Whether a build makes a container image from the runtime's Dockerfile: by CodeBuild
+ * (Container) or by a local container tool (ContainerLocal). Both build from the same context.
+ */
+export function buildsImage(build: string | undefined): boolean {
+  return build === "Container" || build === "ContainerLocal";
+}
+
 export function isContainerBuild(spec: {
   build?: string;
   containerUri?: string;

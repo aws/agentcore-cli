@@ -5,10 +5,10 @@
 Workflows are organized into two roles:
 
 ```
-Orchestrators (ci.yml, canary.yml, canary-v0.yml, prerelease.yml, release-prepare.yml,
+Orchestrators (ci.yml, audit.yml, canary.yml, canary-v0.yml, prerelease.yml, release-prepare.yml,
                release-main-and-preview.yml, pr-automation.yml, codeql.yml,
                release.yml, slack-issue-notification.yml,
-               slack-open-prs-notification.yml,
+               slack-open-prs-notification.yml, skill-drift.yml,
                workflow-metrics.yml)
 Jobs          (verify.yml, e2e-test.yml)
 ```
@@ -31,6 +31,9 @@ ci.yml
   |                   package, compile, smoke test and unit tests)
   `-- e2e-test.yml   (deploys and invokes real AgentCore resources)
 
+audit.yml (push, PR and daily schedule; runs `bun audit` on its own so a newly
+          published advisory cannot fail unrelated PRs or releases)
+
 canary.yml (scheduled)
   |-- resolves @aws/agentcore@latest and its matching Git tag
   |-- e2e-test.yml (tests the installed npm package with the tagged test suite)
@@ -39,6 +42,10 @@ canary.yml (scheduled)
 canary-v0.yml (scheduled)
   |-- runs legacy v0 smoke test
   `-- emit-canary-heartbeat.sh
+
+skill-drift.yml (push to v1.x, daily, dispatch)
+  `-- scripts/check-skill-drift.ts (fails when a command or option quoted in the
+      aws/agent-toolkit-for-aws skills no longer exists in this CLI)
 
 release-prepare.yml (version bump, vended CDK pin, release PR)
 

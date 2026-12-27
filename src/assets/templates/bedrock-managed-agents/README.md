@@ -11,7 +11,7 @@ environment where BMA runs commands. The ACR has no model code.
 | `lifecycle/server.py` | The environment lifecycle server, `bma-acr-lifecycle`. It handles the lifecycle calls from BMA and starts `codex exec-server`. |
 | `otel/collector.yaml` | The configuration of the CloudWatch agent. The agent gets the spans and logs of `codex exec-server`, puts the session ID on them, and sends them to X-Ray and CloudWatch Logs with the ACR role. To turn off observability, add `DISABLE_ADOT_OBSERVABILITY` with the value `true` to `envVars`. |
 | `plugins/acr-report` | A Codex plugin with the `acr-report` skill. The skill saves the Python version, the user ID, and the working directory in `acr-report.txt`. |
-| `bma-acr-policy.json` | Lets the ACR role call `bedrock-mantle:RegisterEnvironment` and `bedrock-mantle:ConnectEnvironment` on every Mantle project. To limit the role to your projects, change `Resource` to `arn:aws:bedrock-mantle:<region>:<account-id>:project/<project-id>`. |
+| `bma-acr-policy.json` | Lets the ACR role call `bedrock:RegisterOpenAIEnvironment` and `bedrock:CreateOpenAIEnvironmentConnection` on the BMA environments of every account and Region. To limit the role to your account and Region, change `Resource` to `arn:aws:bedrock:<region>:<account-id>:project/default/openai-environment/*`. |
 | `pyproject.toml` | The Python dependencies. `aws-opentelemetry-distro` sends a span for each call from BMA and a child span for each step of the call, for example the state load or the exec-server start. `bedrock-agentcore` is the AgentCore SDK. The `dev` group has the dependencies of `client.py`, and the image does not install it. Each image build installs the latest Python and the latest releases. To pin them, run `uv lock` and keep `uv.lock` next to this file. `requires-python` sets only a minimum, 3.12, so that `uv run client.py` does not use an older system Python. |
 | `client.py` | A sample OpenAI SDK client. It creates a session in BMA, and BMA sends the session's commands to this ACR. |
 
@@ -40,7 +40,7 @@ image build downloads Codex and Python from the internet, so a build in VPC mode
 To customize these settings after creation, edit the Runtime entry in `agentcore/agentcore.json`.
 
 If the Runtime has an `executionRoleArn`, AgentCore CDK cannot attach `bma-acr-policy.json` to that imported role.
-Grant the role `bedrock-mantle:RegisterEnvironment` and `bedrock-mantle:ConnectEnvironment` before deploying.
+Grant the role `bedrock:RegisterOpenAIEnvironment` and `bedrock:CreateOpenAIEnvironmentConnection` before deploying.
 
 The server keeps the connection state in `state.json` in `BMA_STATE_DIR`. The default is `/home/app/.bma`. The client
 sets the workspace in `workspace_directory` when it creates the session. `client.py` uses `/home/app/workspace`. The
@@ -119,6 +119,29 @@ at any absolute path in the ACR. BMA does not need a copy in the workspace.
   path to `CAPABILITY_DIRECTORIES`. Add the mount to `filesystemConfigurations` in `agentcore/agentcore.json` as an
   `s3FilesAccessPoint` entry. An S3 Files mount needs VPC network mode.
 
+# Update a project from an earlier template
+
+An earlier version of this template used the `bedrock-mantle` endpoint. If `bma-acr-policy.json` in this directory
+allows `bedrock-mantle` actions, your project uses that endpoint. The current CLI deploys a session role that trusts
+only `bedrock.amazonaws.com`, and the earlier client cannot start or continue a session with that role. So
+`agentcore deploy` stops with an error until you update the project.
+
+To update the project:
+
+1. Create a project from the current template in a directory outside this project:
+
+   ```bash
+   agentcore create --name BmaTemplate --template environment-python-bma --skip-install --skip-git
+   ```
+
+2. Copy `client.py`, `pyproject.toml`, `bma-acr-policy.json`, and `lifecycle/server.py` from `BmaTemplate/app/agent/`
+   to this directory. If you changed `client.py`, make the same changes in the new file, for example to
+   `WORKSPACE_DIRECTORY` or `CAPABILITY_DIRECTORIES`.
+3. Give the identity that runs the client the permissions in [Session role](#session-role). It does not need the
+   `bedrock-mantle` permissions.
+4. Run `agentcore deploy`.
+5. Start a new session. Sessions that you created with the earlier client do not continue.
+
 # Deploy
 
 ```bash
@@ -137,11 +160,14 @@ deploy.
 
 The generated `client.py` looks up the session role for the `--runtime` ARN in that file and sends it when creating a
 session. If the Runtime is not in the deployed state, run `agentcore deploy` again. You can instead give
-`--role-arn <ARN>` to use a role you manage yourself. That role must trust `bedrock-mantle.amazonaws.com` and have the
-session role permissions shown by the CDK stack.
+`--role-arn <ARN>` to use a role you manage yourself. That role must trust `bedrock.amazonaws.com`, have the tag
+`ManagedAgentsExecutionRole=enabled`, and have the session role permissions shown by the CDK stack.
 
-The identity running the client needs `iam:PassRole` on the session role, with `iam:PassedToService` set to
-`bedrock-mantle.amazonaws.com`. It does not need IAM role creation or policy update permissions. Existing sessions
+The client signs its requests with SigV4 for the `bedrock` service, so it must run as an IAM role session. BMA refuses
+an IAM user, the root user, and a federated user. The identity needs the `bedrock:*OpenAI*` actions on
+`arn:aws:bedrock:<region>:<account-id>:project/default` and `arn:aws:bedrock:<region>:<account-id>:project/default/*`,
+on the inference profile of the model, and on each Gateway that you give with `--gateway`. It also needs `iam:PassRole` on the session role, with `iam:PassedToService`
+set to `bedrock.amazonaws.com`. It does not need IAM role creation or policy update permissions. Existing sessions
 continue to use the role selected when they were created.
 
 # Run the client
@@ -162,8 +188,7 @@ new session and prints its ID.
 uv run client.py --runtime <ACR ARN> --session-id <BMA session ID> --input "List the files in the workspace."
 ```
 
-If you add a Gateway, add `--gateway <Gateway URL>` with the URL from the output of `agentcore deploy`. The client uses
-an existing path unchanged and appends `/mcp` when the output is a bare Gateway origin. BMA adds the Gateway tools when
-it creates the session, so the flag has no effect on a session that exists.
+If you add a Gateway, add `--gateway <Gateway ARN>` with the ARN from `agentcore status`. BMA adds the Gateway tools
+when it creates the session, so the flag has no effect on a session that exists.
 
 To delete the session after the turn, add `--delete`. To print each stream event as JSON, add `--raw`.

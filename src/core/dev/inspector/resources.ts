@@ -14,7 +14,7 @@ export function handleResources(deps: InspectorDeps): HttpResponse {
     agents: spec.runtimes.map((runtime) => ({
       name: runtime.name,
       build: runtime.build,
-      entrypoint: runtime.entrypoint,
+      entrypoint: runtime.entrypoint ?? "",
       codeLocation: runtime.codeLocation,
       runtimeVersion: runtime.runtimeVersion ?? "",
       networkMode: runtime.networkMode ?? "PUBLIC",

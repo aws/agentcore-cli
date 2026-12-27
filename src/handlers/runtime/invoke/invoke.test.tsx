@@ -840,3 +840,84 @@ describe("runtime invoke", () => {
     }
   });
 });
+
+describe("headless payment invocation context", () => {
+  test("maps merchant context while keeping Runtime identity and sessions separate", async () => {
+    const { core } = await run([
+      "runtime",
+      "invoke",
+      "--id",
+      RUNTIME_ID,
+      "--payload",
+      '{"prompt":"hi","big":9007199254740993}',
+      "--user-id",
+      "runtime-user",
+      "--session-id",
+      "runtime-session",
+      "--payment-user-id",
+      "buyer-a",
+      "--payment-intent-id",
+      "intent-a",
+      "--json",
+    ]);
+    const request = core.runtime.calls.find((call) => call.method === "invokeRuntime")!
+      .args[0] as RuntimeInvokeRequest;
+    expect(new TextDecoder().decode(request.payload)).toContain("9007199254740993");
+    expect(JSON.parse(new TextDecoder().decode(request.payload))).toMatchObject({
+      prompt: "hi",
+      user_id: "buyer-a",
+      payment_intent_id: "intent-a",
+    });
+    expect(request.runtimeUserId).toBe("runtime-user");
+    expect(request.runtimeSessionId).toBe("runtime-session");
+    expect(request).not.toHaveProperty("paymentContext");
+    expect(request.applicationHeaders).toBeUndefined();
+  });
+  test.each(
+    [
+      ["--payment-intent-id", "intent-a", "--payload", "{}", "--user-id", "runtime-user"],
+      ["--payment-user-id", "buyer-a"],
+      ["--payment-user-id", " buyer-a ", "--payload", "{}"],
+      ["--payment-user-id", "buyer-a", "--payload", '{"user_id":" buyer-a "}'],
+      ["--payment-user-id", "buyer-a", "--payload", "{}", "--content-type", "text/plain"],
+      ["--payment-user-id", "buyer-a", "--payload", "{}", "--mcp-method", "tools/call"],
+      ["--payment-user-id", "buyer-a", "--payload", '{"user_id":"buyer-b"}'],
+      [
+        "--payment-user-id",
+        "buyer-a",
+        "--payment-intent-id",
+        "intent-a",
+        "--payload",
+        '{"payment_session_id":"session-a"}',
+      ],
+    ].map((args) => ({ args })),
+  )("rejects incompatible payment flags before Runtime calls: %j", async ({ args }) => {
+    const core = new TestCoreClient();
+    const output = captureIO();
+    await expect(
+      runCommand(core, output.io, ["runtime", "invoke", "--id", RUNTIME_ID, ...args]),
+    ).rejects.toThrow();
+    expect(core.runtime.calls).toEqual([]);
+  });
+  test("rejects a modeled MCP Runtime before invoke", async () => {
+    const core = new TestCoreClient();
+    core.runtime.setGetResponse({
+      agentRuntimeArn: RUNTIME_ARN,
+      protocolConfiguration: { serverProtocol: "MCP" },
+    } as GetAgentRuntimeResponse);
+    await expect(
+      runCommand(core, captureIO().io, [
+        "runtime",
+        "invoke",
+        "--id",
+        RUNTIME_ID,
+        "--payload",
+        "{}",
+        "--payment-user-id",
+        "buyer-a",
+        "--json",
+      ]),
+    ).rejects.toThrow("HTTP");
+    expect(core.runtime.calls.map((call) => call.method)).toEqual(["getRuntime"]);
+  });
+});

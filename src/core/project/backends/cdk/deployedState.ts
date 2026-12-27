@@ -46,6 +46,17 @@ const ResourceStateSchema = z
         runtimeArns: z.array(z.string()),
       })
       .optional(),
+    /**
+     * The AWS Secrets Manager secret of each third-party telemetry target of a box profile, by the
+     * secret's name. Deploy writes each one outside the stack, so this is the only record of what
+     * a later deploy or a teardown deletes. `fields` names the fields the runtime can read.
+     */
+    boxTelemetrySecrets: z
+      .record(
+        z.string(),
+        z.object({ secretArn: z.string(), fields: z.array(z.string()).optional() }).passthrough(),
+      )
+      .optional(),
     // The legacy deployer recorded the CloudFormation stack name
     // here. New deploys record the stack ARN instead. Keep this
     // field so projects can be correctly inspected after upgrading.
@@ -79,6 +90,25 @@ export type TargetState = z.infer<typeof TargetStateSchema>;
  */
 export function stackReferenceOf(state: TargetState | undefined): string | undefined {
   return state?.stackArn ?? state?.resources?.stackName;
+}
+
+/** The physical binding in this environment, including state written before stack ARNs were recorded. */
+export function boundStackName(
+  state: TargetState | undefined,
+  account: string,
+  region: string,
+): string | undefined {
+  if (!state?.stackArn) return state?.resources?.stackName;
+  const [, , service, boundRegion, boundAccount, resource] = state.stackArn.split(":");
+  if (
+    service === "cloudformation" &&
+    boundRegion === region &&
+    boundAccount === account &&
+    resource?.startsWith("stack/")
+  ) {
+    return resource.split("/")[1];
+  }
+  return undefined;
 }
 
 function statePathFor(projectRoot: string): string {

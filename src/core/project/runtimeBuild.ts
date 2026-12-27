@@ -10,6 +10,11 @@ import {
   type RuntimeVersion,
 } from "../../projectSchemas/constants";
 import { EntrypointSchema, type ProjectRuntime } from "../../projectSchemas/runtime";
+import {
+  assertNoBoxContainerSwitch,
+  keptBoxEntrypointWarning,
+  syncKeepsBoxEntrypoint,
+} from "./boxValidation";
 
 /**
  * Re-derives a runtime's build settings (`build`, `dockerfile`, `runtimeVersion`,
@@ -68,17 +73,30 @@ function codeZipRevertEdits(runtime: ProjectRuntime): string {
     .filter((field) => runtime[field] !== undefined)
     .map((field) => `"${field}"`);
   if (containerOnly.length > 0) edits.push(`remove ${containerOnly.join(", ")}`);
+  const language = entrypointLanguage(runtime);
   if (runtime.runtimeVersion === undefined) {
-    const latest = entrypointLanguage(runtime) === "Python" ? LATEST_PYTHON : LATEST_NODE;
+    const latest = language === "Node" ? LATEST_NODE : LATEST_PYTHON;
     edits.push(`add "runtimeVersion" (for example "${latest}")`);
   }
+  if (language === undefined) edits.push('add "entrypoint" (for example "main.py")');
   return edits.length <= 2
     ? edits.join(" and ")
     : `${edits.slice(0, -1).join(", ")}, and ${edits[edits.length - 1]}`;
 }
 
+/** How the project of the runtimes being synced runs them. */
+export interface SyncOptions {
+  /** Whether the project is a Box project, so the box rules of boxValidation.ts apply. */
+  boxProject?: boolean;
+}
+
 /** Re-derives a runtime's build settings. Throws a {@link ProjectStateError} when they cannot be. */
-export function syncRuntimeBuild(runtime: ProjectRuntime, projectRoot: string): RuntimeSync {
+export function syncRuntimeBuild(
+  runtime: ProjectRuntime,
+  projectRoot: string,
+  options: SyncOptions = {},
+): RuntimeSync {
+  const boxProject = options.boxProject ?? false;
   const next: ProjectRuntime = { ...runtime };
   const reasons: Partial<Record<SyncedField, string>> = {};
   const warnings: string[] = [];
@@ -110,6 +128,7 @@ export function syncRuntimeBuild(runtime: ProjectRuntime, projectRoot: string): 
   // Dockerfile is a precheck error, so deleting one by accident cannot silently
   // change how the runtime deploys.
   if (runtime.build === "CodeZip" && hasDockerfile(context)) {
+    assertNoBoxContainerSwitch(boxProject, runtime, contextLabel);
     next.build = "Container";
     next.dockerfile = DOCKERFILE_NAME;
     reasons.build = reasons.dockerfile = `${DOCKERFILE_NAME} in ${contextLabel}`;
@@ -120,15 +139,20 @@ export function syncRuntimeBuild(runtime: ProjectRuntime, projectRoot: string): 
 
   // entrypoint, from the manifest for the runtime's language. package.json
   // `main` only names the CodeZip bundle; a Container image decides its own.
+  // A container runtime without an entrypoint has no language to read.
   const language = entrypointLanguage(runtime);
   const pyproject = language === "Python" ? readPyproject(runtime, projectRoot) : undefined;
   const entrypoint =
     language === "Python"
       ? pythonEntrypoint(runtime, pyproject)
-      : next.build === "CodeZip"
+      : language === "Node" && next.build === "CodeZip"
         ? nodeEntrypoint(runtime, projectRoot, warnings)
         : undefined;
-  if (entrypoint !== undefined) {
+  if (entrypoint !== undefined && syncKeepsBoxEntrypoint(boxProject, runtime)) {
+    if (entrypoint.value !== runtime.entrypoint) {
+      warnings.push(keptBoxEntrypointWarning(runtime.name, entrypoint.reason, entrypoint.value));
+    }
+  } else if (entrypoint !== undefined) {
     next.entrypoint = entrypoint.value;
     reasons.entrypoint = entrypoint.reason;
   }
@@ -189,7 +213,12 @@ function hasDockerfile(dir: string): boolean {
   }
 }
 
-function entrypointLanguage(runtime: ProjectRuntime): Language {
+/**
+ * The language a runtime's entrypoint names. Undefined for a container runtime
+ * without one: its image decides what runs. CodeZip always has one.
+ */
+function entrypointLanguage(runtime: ProjectRuntime): Language | undefined {
+  if (runtime.entrypoint === undefined) return undefined;
   const [file = ""] = runtime.entrypoint.split(":");
   if (file.endsWith(".py")) return "Python";
   if (file.endsWith(".ts") || file.endsWith(".js")) return "Node";
@@ -539,6 +568,7 @@ export function prepareRuntimes(
   projectRoot: string,
   runtimes: ProjectRuntime[],
   purpose: "dev" | "deploy",
+  options: SyncOptions = {},
 ): PreparedRuntimes {
   const prepared: ProjectRuntime[] = [];
   const changed: RuntimeSync[] = [];
@@ -557,7 +587,7 @@ export function prepareRuntimes(
     }
     let sync: RuntimeSync;
     try {
-      sync = syncRuntimeBuild(runtime, projectRoot);
+      sync = syncRuntimeBuild(runtime, projectRoot, options);
     } catch (error) {
       if (!(error instanceof ProjectStateError)) throw error;
       pointAtReadme([error.message]);
@@ -615,7 +645,8 @@ function runtimeProblems(
     return problems;
   }
 
-  const [entrypoint = ""] = runtime.entrypoint.split(":");
+  // Only CodeZip runtimes get here, and the schema requires their entrypoint.
+  const [entrypoint = ""] = (runtime.entrypoint ?? "").split(":");
   const has = (file: string) => isFile(join(folder, file));
   if (entrypoint.endsWith(".py")) {
     if (findManifest("pyproject.toml", runtime, projectRoot) === undefined) {

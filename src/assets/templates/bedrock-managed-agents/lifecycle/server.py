@@ -44,7 +44,7 @@ BMA_CODEX_HOME = Path(os.environ.get("BMA_CODEX_HOME", str(BMA_HOME_DIR / ".code
 BMA_MAX_TURN_LEASE = max(1, int(os.environ.get("BMA_MAX_TURN_LEASE", "300")))
 
 AWS_REGION = os.environ.get("AWS_REGION", "us-east-1")
-BMA_REMOTE_SERVICE = "bedrock-mantle"
+BMA_REMOTE_SERVICE = "bedrock"
 
 COLLECTOR_BINARY = Path("/opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent")
 COLLECTOR_CONFIG = Path("/opt/bma/otel/collector.yaml")
@@ -265,7 +265,7 @@ class Lifecycle:
             "attachment_generation": generation,
             "workspace_directory": directory,
             "endpoint": request.get("endpoint")
-            or f"https://{BMA_REMOTE_SERVICE}.{region}.api.aws",
+            or f"https://{BMA_REMOTE_SERVICE}.{region}.amazonaws.com/openai",
             "region": region,
             "service": request.get("service") or BMA_REMOTE_SERVICE,
         }

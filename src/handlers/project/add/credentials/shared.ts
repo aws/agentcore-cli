@@ -24,11 +24,19 @@ export function parseExclusiveSecretRef(
   secretFlag: string,
   secretValue: string | undefined,
 ) {
-  if (!refValue) return undefined;
+  if (refValue === undefined) return undefined;
   if (secretValue !== undefined) {
     throw new InputValidationError(`--${secretFlag} and --${refFlag} are mutually exclusive`);
   }
-  return parseSecretReference(refFlag, refValue);
+  try {
+    const reference = parseSecretReference(refFlag, refValue);
+    if (!reference.secretId.trim() || !reference.jsonKey.trim()) throw new Error();
+    return reference;
+  } catch {
+    throw new InputValidationError(
+      `Invalid --${refFlag}: expected JSON with nonempty secretId and jsonKey`,
+    );
+  }
 }
 
 /** Applies credential-specific name and environment-variable collision checks. */

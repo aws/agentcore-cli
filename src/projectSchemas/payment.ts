@@ -1,6 +1,16 @@
 import { AllowedScopeSchema, OidcDiscoveryUrlSchema } from "./auth";
 import { z } from "zod";
-export const PaymentProviderSchema = z.enum(["CoinbaseCDP", "StripePrivy"]);
+export const LegacyPaymentProviderSchema = z.enum(["CoinbaseCDP", "StripePrivy"]);
+export type LegacyPaymentProvider = z.infer<typeof LegacyPaymentProviderSchema>;
+export const PaymentProviderSchema = z.enum([
+  "CoinbaseCDP",
+  "StripePrivy",
+  "Stripe",
+  "PayPal",
+  "AmazonPay",
+]);
+export const PaymentEnvironmentSchema = z.enum(["SANDBOX", "LIVE"]);
+export const AmazonPayRegionSchema = z.enum(["NA", "EU"]);
 export type PaymentProvider = z.infer<typeof PaymentProviderSchema>;
 export const DEFAULT_AUTO_PAYMENT = true;
 export const DEFAULT_SPEND_LIMIT = "10.00";
@@ -40,7 +50,18 @@ export const QuickCreatePaymentConnectorSchema = z.object({
 });
 export type QuickCreatePaymentConnector = z.infer<typeof QuickCreatePaymentConnectorSchema>;
 
+export const AwsBillingPaymentConnectorSchema = z
+  .object({
+    name: PaymentConnectorNameSchema,
+    provider: z.literal("AwsBilling"),
+    provisionMode: z.literal("MANUAL").optional(),
+    credentialName: z.never().optional(),
+  })
+  .strict();
+export type AwsBillingPaymentConnector = z.infer<typeof AwsBillingPaymentConnectorSchema>;
+
 export const PaymentConnectorSchema = z.union([
+  AwsBillingPaymentConnectorSchema,
   QuickCreatePaymentConnectorSchema,
   ManualPaymentConnectorSchema,
 ]);

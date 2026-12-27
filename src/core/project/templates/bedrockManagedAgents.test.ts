@@ -81,8 +81,8 @@ test("Bedrock Managed Agents assets preserve the environment and lifecycle contr
       {
         Sid: "AttachToBmaEnvironment",
         Effect: "Allow",
-        Action: ["bedrock-mantle:RegisterEnvironment", "bedrock-mantle:ConnectEnvironment"],
-        Resource: "arn:*:bedrock-mantle:*:*:project/*",
+        Action: ["bedrock:RegisterOpenAIEnvironment", "bedrock:CreateOpenAIEnvironmentConnection"],
+        Resource: "arn:*:bedrock:*:*:project/*/openai-environment/*",
       },
     ],
   });
@@ -91,14 +91,17 @@ test("Bedrock Managed Agents assets preserve the environment and lifecycle contr
   expect(version).toBeDefined();
   expect(pyproject).toContain('"aws-opentelemetry-distro",');
   expect(pyproject).toContain('"bedrock-agentcore",');
-  expect(pyproject).toContain('"aws-bedrock-token-generator>=1.1.0",');
+  expect(pyproject).toContain('"botocore",');
+  expect(pyproject).toContain('"httpx",');
+  expect(pyproject).not.toContain("aws-bedrock-token-generator");
   expect(pyproject).toContain('"openai>=3.16.2",');
   expect(pyproject).toContain("[tool.uv]\npackage = false");
   expect(pyproject).toContain('requires-python = ">=3.12"');
 
   // BMA calls this protocol, and the server translates its failures into HTTP 200 bodies.
   expect(server).toContain(`BMA_VERSION = "${version}"`);
-  expect(server).toContain('BMA_REMOTE_SERVICE = "bedrock-mantle"');
+  expect(server).toContain('BMA_REMOTE_SERVICE = "bedrock"');
+  expect(server).toContain('f"https://{BMA_REMOTE_SERVICE}.{region}.amazonaws.com/openai"');
   expect(server).toContain("PROTOCOL_VERSION = 1");
   expect(server).toContain('"activate": self.activate');
   expect(server).toContain('"renew_turn_lease": self.renew_turn_lease');
@@ -155,10 +158,16 @@ test("Bedrock Managed Agents assets preserve the environment and lifecycle contr
   expect(collectorText).toContain("from_context: x-aws-log-group");
   expect(collectorText).toContain("from_context: x-aws-log-stream");
 
-  // The sample client must address Mantle in the Runtime region and request the ACR environment.
+  // The sample client must address BMA in the Runtime region and request the ACR environment.
   expect(client).toContain('region = args.runtime.split(":")[3]');
-  expect(client).toContain("api_key=lambda: provide_token(region=region)");
-  expect(client).toContain('base_url=f"https://bedrock-mantle.{region}.api.aws/openai/v1"');
+  expect(client).toContain('base_url=f"https://bedrock.{region}.amazonaws.com/openai/v1"');
+  expect(client).toContain(
+    'SigV4Auth(self.credentials.get_frozen_credentials(), "bedrock", self.region)',
+  );
+  expect(client).toContain("http_client=httpx.Client(auth=BedrockAuth(region))");
+  expect(client).toContain('BMA_MODEL_ID = "global.openai.gpt-5.6-luna"');
+  expect(client).not.toContain("provide_token");
+  expect(client).not.toContain("bedrock-mantle");
   expect(client).toContain('WORKSPACE_DIRECTORY = "/home/app/workspace"');
   expect(client).toContain('CAPABILITY_DIRECTORIES = ["/opt/bma/plugins"]');
   expect(client).toContain("deployed-state.json");
@@ -169,9 +178,8 @@ test("Bedrock Managed Agents assets preserve the environment and lifecycle contr
   expect(client).toContain('"runtime_qualifier": "DEFAULT"');
   expect(client).toContain('"workspace_directory": WORKSPACE_DIRECTORY');
   expect(client).toContain('"capability_directories": CAPABILITY_DIRECTORIES');
-  expect(client).toContain('if parsed.path not in ("", "/"):');
-  expect(client).toContain('parsed._replace(path="/mcp")');
-  expect(client).toContain('"server_url": mcp_server_url(args.gateway)');
+  expect(client).toContain('"connector_id": args.gateway');
+  expect(client).not.toContain("server_url");
   expect(client).toContain("stream=True");
   expect(client).toContain('extra_query={"stream": "true"}');
 

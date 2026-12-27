@@ -1,19 +1,32 @@
+import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import semver from "semver";
 import { ProjectStateError } from "../../../../errors";
 import { ProcessFailedError, runProcess, type ProcessRunner } from "../../../../io";
 import type { WorkloadBuilds } from "../../../../handlers/project/types";
+import type { ProjectSpec } from "../../../../projectSchemas/project";
 
 export const MINIMUM_COMPATIBLE_CDK_VERSION = "1.0.0";
 
 /** CDK package features a project can depend on beyond the minimum version. */
-export type CdkFeature = "ContainerLocal" | "Runtime containerUri";
+export type CdkFeature =
+  | "ContainerLocal"
+  | "Runtime containerUri"
+  | "Runtime cpuConfigurations"
+  | "Runtime without entrypoint"
+  | "merchant payment credentials (Stripe, PayPal, Amazon Pay)"
+  | "AwsBilling payment connectors";
 
 /** The first @aws/agentcore-cdk release with each feature. */
 export const CDK_FEATURE_RELEASES: Record<CdkFeature, string> = {
   ContainerLocal: "1.2.0",
   "Runtime containerUri": "1.3.0",
+  "Runtime cpuConfigurations": "1.7.0",
+  "Runtime without entrypoint": "1.8.0",
+  "merchant payment credentials (Stripe, PayPal, Amazon Pay)": "1.4.0",
+  "AwsBilling payment connectors": "1.4.0",
 };
 
 // Runs in Node, like the CDK app: a standalone CLI binary cannot reliably resolve
@@ -62,6 +75,36 @@ function probe() {
       });
       return Boolean(parsed?.success && parsed.data.containerUri === containerUri);
     },
+    // Older Runtime schemas require an entrypoint on every runtime.
+    "Runtime without entrypoint": () =>
+      Boolean(
+        cdk.AgentEnvSpecSchema?.safeParse({
+          name: "compatibility_probe",
+          build: "Container",
+          codeLocation: "app/compatibility_probe",
+          dockerfile: "Dockerfile",
+        }).success,
+      ),
+    "merchant payment credentials (Stripe, PayPal, Amazon Pay)": () =>
+      ["Stripe", "PayPal", "AmazonPay"].every(
+        (provider) => cdk.PaymentProviderSchema?.safeParse(provider).success,
+      ),
+    "Runtime cpuConfigurations": () => {
+      const parsed = cdk.AgentEnvSpecSchema?.safeParse({
+        name: "cpu_probe",
+        build: "CodeZip",
+        entrypoint: "main.py",
+        codeLocation: "app/cpu_probe",
+        runtimeVersion: "PYTHON_3_14",
+        platformVersion: "V2",
+        cpuConfigurations: [{ architecture: "X86_64" }],
+      });
+      return Boolean(parsed?.success && parsed.data.cpuConfigurations?.length === 1);
+    },
+    "AwsBilling payment connectors": () =>
+      Boolean(
+        cdk.PaymentConnectorSchema?.safeParse({ name: "probe", provider: "AwsBilling" }).success,
+      ),
   };
   return {
     missing: wanted.filter((feature) => {
@@ -76,15 +119,37 @@ function probe() {
 process.stdout.write("\\n${PROBE_RESULT_PREFIX}" + JSON.stringify(probe()) + "\\n");
 `;
 
-/** The CDK features a project's workloads use. A Harness containerUri predates both. */
-export function cdkFeaturesFor(builds: WorkloadBuilds): CdkFeature[] {
+/** The CDK features a project uses. A Harness containerUri predates all of them. */
+export function cdkFeaturesFor(
+  builds: WorkloadBuilds,
+  spec?: Pick<ProjectSpec, "credentials" | "payments" | "runtimes">,
+): CdkFeature[] {
   const entries = Object.entries(builds);
+  const merchantProviders = new Set(["Stripe", "PayPal", "AmazonPay"]);
   return [
     ...(entries.some(([, build]) => build === "ContainerLocal")
       ? (["ContainerLocal"] as const)
       : []),
     ...(entries.some(([key, build]) => key.startsWith("runtime/") && build === "ContainerUri")
       ? (["Runtime containerUri"] as const)
+      : []),
+    ...(spec?.runtimes?.some((r) => (r.cpuConfigurations?.length ?? 0) > 0)
+      ? (["Runtime cpuConfigurations"] as const)
+      : []),
+    ...(spec?.runtimes?.some((runtime) => runtime.entrypoint === undefined)
+      ? (["Runtime without entrypoint"] as const)
+      : []),
+    ...(spec?.credentials.some(
+      (credential) =>
+        credential.authorizerType === "PaymentCredentialProvider" &&
+        merchantProviders.has(credential.provider),
+    )
+      ? (["merchant payment credentials (Stripe, PayPal, Amazon Pay)"] as const)
+      : []),
+    ...(spec?.payments?.some((manager) =>
+      manager.connectors.some((connector) => connector.provider === "AwsBilling"),
+    )
+      ? (["AwsBilling payment connectors"] as const)
       : []),
   ];
 }
@@ -183,4 +248,80 @@ export async function cdkCompatibilityWarning(cdkDirectory: string): Promise<str
     `${MINIMUM_COMPATIBLE_CDK_VERSION} or newer for full compatibility. ` +
     `Update the CDK dependency, then rebuild or redeploy.`
   );
+}
+
+/**
+ * The script that asks the @aws/agentcore-cdk that the CDK app loads whether its schema takes a
+ * passthrough target with `gateway` in place of `endpoint`, as build writes it. It parses a whole
+ * target, because the library gives `gateway` a passthrough schema of its own. It loads
+ * `dist/schema` of the package by path, and not its constructs, which are slow to load; a package
+ * with no `dist/schema` is loaded whole. It prints `accepts`, `refuses`, `not-installed`, or
+ * `failed` and the error.
+ */
+const PASSTHROUGH_GATEWAY_CHECK = `
+const path = require("node:path");
+let library;
+try {
+  const entry = require.resolve("@aws/agentcore-cdk");
+  try {
+    library = require(path.join(path.dirname(entry), "schema"));
+  } catch (error) {
+    if (!error || error.code !== "MODULE_NOT_FOUND") throw error;
+    library = require(entry);
+  }
+} catch (error) {
+  const missing = error && error.code === "MODULE_NOT_FOUND" && /@aws\\/agentcore-cdk/.test(String(error.message));
+  process.stdout.write(missing ? "not-installed" : "failed " + (error && error.message));
+  process.exit(0);
+}
+const schema = library.AgentCoreGatewayTargetSchema;
+const accepts =
+  schema !== undefined &&
+  schema.safeParse({
+    name: "egress-gateway-check",
+    targetType: "passthrough",
+    passthrough: { gateway: "check", protocolType: "CUSTOM" },
+    outboundAuth: { type: "GATEWAY_IAM_ROLE", service: "bedrock-agentcore" },
+  }).success === true;
+process.stdout.write(accepts ? "accepts" : "refuses");
+`;
+
+/** The answer of {@link cdkAcceptsPassthroughGateway}, with the reason when it is not `accepts`. */
+export type PassthroughGatewayCheck =
+  | { readonly accepts: true }
+  | {
+      readonly accepts: false;
+      readonly reason: "refuses" | "not-installed" | "no-node" | "timed-out" | "failed";
+      readonly detail?: string;
+    };
+
+/**
+ * Asks the @aws/agentcore-cdk of the CDK app in `cdkDirectory` whether it accepts
+ * `passthrough.gateway`. Node runs the check in that folder, so it loads the same library as synth.
+ * Each answer other than `accepts` says why: the library refuses the field, is not installed, the
+ * check took more than `timeoutMs`, `node` is not there, or the check failed.
+ */
+export async function cdkAcceptsPassthroughGateway(
+  cdkDirectory: string,
+  options: { readonly node?: string; readonly timeoutMs?: number } = {},
+): Promise<PassthroughGatewayCheck> {
+  let stdout: string;
+  try {
+    ({ stdout } = await promisify(execFile)(
+      options.node ?? "node",
+      ["-e", PASSTHROUGH_GATEWAY_CHECK],
+      { cwd: cdkDirectory, timeout: options.timeoutMs ?? 60_000 },
+    ));
+  } catch (error) {
+    const failure = error as NodeJS.ErrnoException & { killed?: boolean; stderr?: string };
+    if (failure.code === "ENOENT") return { accepts: false, reason: "no-node" };
+    if (failure.killed) return { accepts: false, reason: "timed-out" };
+    const detail = (failure.stderr ?? failure.message).trim().split("\n")[0];
+    return { accepts: false, reason: "failed", ...(detail && { detail }) };
+  }
+  const answer = stdout.trim();
+  if (answer === "accepts") return { accepts: true };
+  if (answer === "refuses" || answer === "not-installed") return { accepts: false, reason: answer };
+  const detail = answer.replace(/^failed\s*/, "");
+  return { accepts: false, reason: "failed", ...(detail && { detail }) };
 }

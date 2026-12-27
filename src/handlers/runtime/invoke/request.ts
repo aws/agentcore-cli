@@ -13,7 +13,7 @@ export type RuntimeInvokeInput = Omit<
   RuntimeInvokeRequest,
   "accountId" | "qualifier" | "contentType"
 > &
-  Partial<Pick<RuntimeInvokeRequest, "qualifier" | "contentType">>;
+  Partial<Pick<RuntimeInvokeRequest, "qualifier" | "contentType">> & { paymentContext?: boolean };
 
 const DEFAULT_RUNTIME_USER_ID = "default";
 const CUSTOM_HEADER_PREFIX = "x-amzn-bedrock-agentcore-runtime-custom-";
@@ -144,7 +144,15 @@ export function normalizeRuntimeInvokeRequest(
   const customJwt = authorizer !== undefined && "customJWTAuthorizer" in authorizer;
   if (authorizer && !customJwt)
     throw new InputValidationError("Runtime uses an unsupported authorizer");
-  const { runtimeId, qualifier, payload, contentType, applicationHeaders = [], ...modeled } = input;
+  const {
+    runtimeId,
+    qualifier,
+    payload,
+    contentType,
+    applicationHeaders = [],
+    paymentContext: _paymentContext,
+    ...modeled
+  } = input;
   if (customJwt && !modeled.bearerToken) {
     throw new InputValidationError("CUSTOM_JWT Runtime requires --bearer-token");
   }
@@ -152,7 +160,11 @@ export function normalizeRuntimeInvokeRequest(
     throw new InputValidationError("IAM Runtime does not accept --bearer-token");
   }
 
-  const mcp = detail.protocolConfiguration?.serverProtocol === "MCP";
+  const protocol = detail.protocolConfiguration?.serverProtocol;
+  if (input.paymentContext && protocol !== undefined && protocol !== "HTTP") {
+    throw new InputValidationError("Payment context is supported only for HTTP Runtime invocation");
+  }
+  const mcp = protocol === "MCP";
   const mcpValues = [
     modeled.mcpSessionId,
     modeled.mcpProtocolVersion,

@@ -16,7 +16,9 @@ describe("templateLocation", () => {
 
     // Exactly at the limit still fits.
     const padding = MAX_TEMPLATE_BODY_BYTES - JSON.stringify({ p: "" }).length;
-    const atLimit = await templateLocation({ p: "x".repeat(padding) }, "S", async () => store);
+    const atLimit = await templateLocation({ p: "x".repeat(padding) }, "S", async () => {
+      throw new Error("An inline template must not open the bootstrap bucket");
+    });
     expect("TemplateBody" in atLimit.location).toBe(true);
 
     const big = await templateLocation({ p: "x".repeat(padding + 1) }, "S", async () => store);
@@ -27,23 +29,49 @@ describe("templateLocation", () => {
 });
 
 describe("bootstrapBucket", () => {
-  test("reads the bucket from the CDKToolkit stack's outputs", async () => {
-    const cloudFormation = fakeCloudFormation(
-      {},
-      { bootstrapBucket: "cdk-hnb659fds-assets-1-us-east-1" },
+  const marker = "/cdk-bootstrap/custom/version";
+  const application = {
+    parameters: [{ ParameterKey: "BootstrapVersion", ParameterValue: marker, ResolvedValue: "30" }],
+  };
+  const defaultToolkit = { outputs: [{ OutputKey: "BucketName", OutputValue: "default-assets" }] };
+
+  test("uses the deployed parameter's owner even when CDKToolkit is present", async () => {
+    const owner = "StackSet-bootstrap-example";
+    const cfn = fakeCloudFormation(
+      {
+        Application: application,
+        CDKToolkit: defaultToolkit,
+        [owner]: { outputs: [{ OutputKey: "BucketName", OutputValue: "org-managed-assets" }] },
+      },
+      { resourceOwners: { [marker]: owner } },
     );
-    expect(await bootstrapBucket(cloudFormation.create({ region: "us-east-1" } as never))).toBe(
-      "cdk-hnb659fds-assets-1-us-east-1",
+    expect(await bootstrapBucket(cfn.create({ region: "us-east-1" } as never), "Application")).toBe(
+      "org-managed-assets",
     );
   });
 
-  test("explains what to do when there's no bootstrap stack", async () => {
-    const cloudFormation = fakeCloudFormation({});
-    const read = bootstrapBucket(cloudFormation.create({ region: "us-east-1" } as never));
-    await expect(read).rejects.toBeInstanceOf(ProjectStateError);
+  test("keeps the default toolkit for legacy stacks without a version parameter", async () => {
+    const cfn = fakeCloudFormation({ Application: {}, CDKToolkit: defaultToolkit });
+    expect(await bootstrapBucket(cfn.create({ region: "us-east-1" } as never), "Application")).toBe(
+      "default-assets",
+    );
+  });
+
+  test("reports an unresolved bootstrap parameter without using another toolkit", async () => {
+    const cfn = fakeCloudFormation({ Application: application, CDKToolkit: defaultToolkit });
     await expect(
-      bootstrapBucket(cloudFormation.create({ region: "us-east-1" } as never)),
-    ).rejects.toThrow("the CDKToolkit stack has no BucketName output");
+      bootstrapBucket(cfn.create({ region: "us-east-1" } as never), "Application"),
+    ).rejects.toThrow(marker);
+  });
+
+  test("identifies the bootstrap stack when its BucketName output is missing", async () => {
+    const cfn = fakeCloudFormation(
+      { Application: application, CustomToolkit: {} },
+      { resourceOwners: { [marker]: "CustomToolkit" } },
+    );
+    const read = bootstrapBucket(cfn.create({ region: "us-east-1" } as never), "Application");
+    await expect(read).rejects.toBeInstanceOf(ProjectStateError);
+    await expect(read).rejects.toThrow(/CustomToolkit.*BucketName/);
   });
 });
 

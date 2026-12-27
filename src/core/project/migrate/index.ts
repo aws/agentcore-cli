@@ -70,7 +70,12 @@ import {
   type WorkspaceSynthesizer,
 } from "./synth";
 import type { CfnTemplate } from "./templates";
-import { bootstrapBucketStore, type TemplateStore } from "./templateStore";
+import {
+  bootstrapBucket,
+  bootstrapBucketStore,
+  exceedsInlineLimit,
+  type TemplateStore,
+} from "./templateStore";
 import { appBuildsHarnessContainers } from "./v0CdkApp";
 import { buildMigrationWorkspace, type MigrationWorkspace } from "./workspace";
 
@@ -396,6 +401,7 @@ export class FsProjectMigrator implements ProjectMigrator {
         (store ??=
           this.templateStore?.(target) ??
           bootstrapBucketStore({
+            stackName: entry.stackName,
             cloudFormation: entry.client!,
             credentials: entry.credentials!,
             region: target.region,
@@ -881,6 +887,32 @@ export class FsProjectMigrator implements ProjectMigrator {
     }
   }
 
+  /**
+   * Applying uploads any template over CloudFormation's inline limit to the stack's
+   * bootstrap bucket, so planning looks that bucket up the same way and reports a
+   * failure now, rather than after the plan said the migration was ready. A custom
+   * template store decides for itself where templates go, so it isn't second-guessed.
+   */
+  private async checkTemplateUpload(
+    entry: DeployedTarget,
+    stack: PlannedStack,
+    checks: MigrationCheck[],
+  ): Promise<void> {
+    const templates = [stack.bridge, stack.retain?.template].filter((t) => t !== undefined);
+    if (this.templateStore || !entry.client || !templates.some(exceedsInlineLimit)) return;
+    const name = `bootstrap bucket (${entry.target.name})`;
+    try {
+      const bucket = await bootstrapBucket(entry.client, entry.stackName);
+      checks.push({
+        name,
+        ok: true,
+        message: `a template over the inline limit uploads to ${bucket}`,
+      });
+    } catch (error) {
+      checks.push({ name, ok: false, message: (error as Error).message });
+    }
+  }
+
   private async planStacks(
     workspaceDirectory: string,
     targets: DeployedTarget[],
@@ -919,7 +951,12 @@ export class FsProjectMigrator implements ProjectMigrator {
       const { target, stackName, template } = entry;
       options.onStep?.(`Planning the refactor of ${stackName}`);
       try {
-        const artifact = await stackArtifactForTarget(this.json, assemblyDirectory, target.name);
+        const artifact = await stackArtifactForTarget(
+          this.json,
+          assemblyDirectory,
+          target.name,
+          target,
+        );
         if (artifact.templateFile === undefined) {
           throw new ProjectStateError(
             `Stack artifact '${artifact.id}' names no template file in the v1 cloud assembly.`,
@@ -948,6 +985,7 @@ export class FsProjectMigrator implements ProjectMigrator {
             if (guidance) resource.guidance = guidance;
           }
         }
+        await this.checkTemplateUpload(entry, stack, checks);
         planned.push({ ...entry, planned: stack });
       } catch (error) {
         // One target that can't be planned still leaves the rest of the report.
@@ -1038,6 +1076,7 @@ export function deployedTargets(
       // v0 records the stack name; older deploys derive it the same way v1 does.
       stackName:
         recorded.resources.stackName ??
+        target.stackName ??
         `AgentCore-${projectName.replace(/_/g, "-")}-${name.replace(/_/g, "-")}`,
     });
   }

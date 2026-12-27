@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import {
   ResourceNotFoundException,
+  ValidationException,
   type GetApiKeyCredentialProviderResponse,
   type GetOauth2CredentialProviderResponse,
   type GetPaymentCredentialProviderResponse,
@@ -115,6 +116,7 @@ type StoredProvider = {
   credentialProviderVendor?: string;
   /** The request body this provider was last written with; absent if never written. */
   config?: unknown;
+  providerConfigurationOutput?: GetPaymentCredentialProviderResponse["providerConfigurationOutput"];
   /** How this run last touched it; absent when it was left exactly as found. */
   operation?: "created" | "updated";
 };
@@ -129,10 +131,15 @@ type Behavior = {
   deleteFails?: Error;
   /** Thrown when the named provider would be created. */
   createFailsFor?: string;
+  /** Service rejects source/config fields when the external-secrets feature is disabled. */
+  externalSecretsDisabled?: boolean;
 };
 
 /** A provider already in the fake account, optionally one of a specific vendor. */
-type ExistingProvider = DeployedCredential & { credentialProviderVendor?: string };
+type ExistingProvider = DeployedCredential & {
+  credentialProviderVendor?: string;
+  providerConfigurationOutput?: GetPaymentCredentialProviderResponse["providerConfigurationOutput"];
+};
 
 /**
  * An in-memory Identity account: providers can be looked up, created, updated and
@@ -172,6 +179,22 @@ function account(
     optionsSeen.push(options);
     if (operation === "created" && behavior.createFailsFor === name) {
       throw new Error(`create ${name} failed`);
+    }
+    if (kind === "payment" && behavior.externalSecretsDisabled) {
+      const input = config as {
+        providerConfigurationInput: Record<string, Record<string, unknown>>;
+      };
+      if (
+        Object.values(input.providerConfigurationInput).some((fields) =>
+          Object.keys(fields).some((key) => key.endsWith("Source") || key.endsWith("Config")),
+        )
+      ) {
+        throw new ValidationException({
+          $metadata: {},
+          message: "External secrets are disabled",
+          reason: "FieldValidationFailed",
+        });
+      }
     }
     const arns =
       behavior.writeReturns ??
@@ -215,13 +238,40 @@ function account(
       }),
     }) as GetOauth2CredentialProviderResponse;
 
-  const asPayment = (provider: StoredProvider) =>
-    ({
+  const asPayment = (provider: StoredProvider) => {
+    const input = provider.config as
+      | {
+          providerConfigurationInput?: Record<string, Record<string, unknown>>;
+        }
+      | undefined;
+    // Identity returns source metadata, not plaintext secrets. The feature gate can
+    // omit it; an initial provider can explicitly supply that older response shape.
+    const output =
+      input?.providerConfigurationInput &&
+      Object.fromEntries(
+        Object.entries(input.providerConfigurationInput).map(([key, fields]) => [
+          key,
+          Object.fromEntries(
+            Object.entries(fields).flatMap(([field, value]) => {
+              if (field.endsWith("Source")) return [[field, value]];
+              if (["restrictedKey", "clientSecret", "authorizationToken"].includes(field)) {
+                return [[`${field}Source`, "MANAGED"]];
+              }
+              return [];
+            }),
+          ),
+        ]),
+      );
+    return {
       credentialProviderArn: provider.credentialProviderArn,
       ...(provider.credentialProviderVendor && {
         credentialProviderVendor: provider.credentialProviderVendor,
       }),
-    }) as GetPaymentCredentialProviderResponse;
+      providerConfigurationOutput:
+        provider.providerConfigurationOutput ??
+        (behavior.externalSecretsDisabled ? undefined : output),
+    } as GetPaymentCredentialProviderResponse;
+  };
 
   const client: CredentialProviderCalls = {
     async getApiKeyCredentialProvider(name, options) {
@@ -947,18 +997,35 @@ describe("createCredentialProvisioner rollback", () => {
     expect(subject.contents()).toEqual({});
   });
 
-  test("deletes a provider it created whose response then failed validation", async () => {
-    // The create reaches Identity and the provider exists, but the response carries no
-    // ARN, so validation throws after the side effect. Rollback still owns it.
-    const subject = account({}, { writeReturns: {} as DeployedCredential });
-    const input = await project([API_KEY], "AGENTCORE_CREDENTIAL_OPENAI_KEY='sk-live'\n");
-
-    const { error } = await runFailing(subject.provision, input);
-
-    expect(error.message).toMatch(/no credentialProviderArn/);
-    expect(subject.deleted).toEqual([{ kind: "apikey", name: OPENAI_PROVIDER }]);
-    expect(subject.contents()).toEqual({});
-  });
+  for (const scenario of [
+    {
+      label: "API key",
+      credential: API_KEY,
+      provider: OPENAI_PROVIDER,
+      env: "AGENTCORE_CREDENTIAL_OPENAI_KEY=example",
+    },
+    {
+      label: "OAuth",
+      credential: OAUTH,
+      provider: "example_dev_my-oauth",
+      env: "AGENTCORE_CREDENTIAL_MY_OAUTH_CLIENT_SECRET=example",
+    },
+    {
+      label: "payment",
+      credential: { authorizerType: "PaymentCredentialProvider", name: "pay", provider: "Stripe" },
+      provider: PAY_PROVIDER,
+      env: "AGENTCORE_CREDENTIAL_PAY_RESTRICTED_KEY=rk_test_example",
+    },
+  ]) {
+    test(`${scenario.label} rolls back a fulfilled create even when its response lacks an ARN`, async () => {
+      const subject = account({}, { writeReturns: {} as DeployedCredential });
+      const input = await project([scenario.credential], scenario.env);
+      const { error } = await runFailing(subject.provision, input);
+      expect(error.message).toMatch(/no credentialProviderArn/);
+      expect(subject.deleted.map(({ name }) => name)).toEqual([scenario.provider]);
+      expect(subject.contents()).toEqual({});
+    });
+  }
 
   test("does not delete a provider it only updated", async () => {
     const subject = account(
@@ -1286,3 +1353,315 @@ describe("v0 projects", () => {
     ]);
   });
 });
+
+describe("merchant payment reconciliation", () => {
+  const external = { secretId: "merchant-secret", jsonKey: "key" };
+  const configurations = [
+    {
+      provider: "Stripe",
+      fields: { RESTRICTED_KEY: "rk_test_example", PUBLISHABLE_KEY: "pk_test_example" },
+      configKey: "stripeConfiguration",
+      secretKey: "restrictedKey",
+    },
+    {
+      provider: "PayPal",
+      fields: {
+        CLIENT_ID: "merchant-client",
+        CLIENT_SECRET: "example-secret",
+        ENVIRONMENT: "SANDBOX",
+      },
+      configKey: "payPalConfiguration",
+      secretKey: "clientSecret",
+    },
+    {
+      provider: "AmazonPay",
+      fields: {
+        MERCHANT_ID: "merchant",
+        STORE_ID: "store",
+        AUTHORIZATION_TOKEN: "example-token",
+        ENVIRONMENT: "LIVE",
+        AMAZON_PAY_REGION: "EU",
+      },
+      configKey: "amazonPayConfiguration",
+      secretKey: "authorizationToken",
+    },
+  ] as const;
+  for (const configuration of configurations) {
+    for (const reference of [false, true]) {
+      test(`${configuration.provider} ${reference ? "external" : "managed"} creates then updates without touching external secrets`, async () => {
+        const env = Object.entries(configuration.fields)
+          .map(([key, value]) => `AGENTCORE_CREDENTIAL_PAY_${key}=${value}`)
+          .join("\n");
+        const proj = await project(
+          [
+            {
+              authorizerType: "PaymentCredentialProvider",
+              name: "pay",
+              provider: configuration.provider,
+              ...(reference && { secretRef: external }),
+            },
+          ],
+          env,
+        );
+        const subject = account();
+        await run(subject.provision, proj);
+        const created = subject.contents()[PAY_PROVIDER]!;
+        const input = created.config as {
+          providerConfigurationInput: Record<string, Record<string, unknown>>;
+        };
+        const config = input.providerConfigurationInput[configuration.configKey]!;
+        expect(
+          config[reference ? `${configuration.secretKey}Config` : configuration.secretKey],
+        ).toEqual(
+          reference
+            ? external
+            : Object.values(configuration.fields).find(
+                (value) => value.startsWith("rk_") || value.startsWith("example-"),
+              ),
+        );
+        expect(config[`${configuration.secretKey}Source`]).toBe(reference ? "EXTERNAL" : undefined);
+        if (configuration.provider === "AmazonPay") expect(config.amazonPayRegion).toBe("EU");
+        expect(created.operation).toBe("created");
+        await run(subject.provision, proj);
+        expect(subject.contents()[PAY_PROVIDER]?.operation).toBe("updated");
+        expect(subject.deleted).toEqual([]);
+      });
+    }
+  }
+
+  for (const configuration of configurations) {
+    for (const existingExternal of [false, true]) {
+      test(`${configuration.provider} rejects ${existingExternal ? "EXTERNAL to MANAGED" : "MANAGED to EXTERNAL"} before any provider writes`, async () => {
+        const env = Object.entries(configuration.fields)
+          .map(([key, value]) => `AGENTCORE_CREDENTIAL_PAY_${key}=${value}`)
+          .join("\n");
+        const credential = {
+          authorizerType: "PaymentCredentialProvider" as const,
+          name: "pay",
+          provider: configuration.provider,
+        };
+        const subject = account();
+        await run(
+          subject.provision,
+          await project([{ ...credential, ...(existingExternal && { secretRef: external }) }], env),
+        );
+        const before = subject.contents();
+        const changed = await project(
+          [API_KEY, { ...credential, ...(!existingExternal && { secretRef: external }) }],
+          `${env}\nAGENTCORE_CREDENTIAL_OPENAI_KEY=example`,
+        );
+
+        await expect(run(subject.provision, changed)).rejects.toThrow(
+          /cannot change.*MANAGED.*EXTERNAL|cannot change.*EXTERNAL.*MANAGED/,
+        );
+        expect(subject.contents()).toEqual(before);
+        expect(subject.deleted).toEqual([]);
+      });
+    }
+
+    for (const source of ["MANAGED", "EXTERNAL"] as const) {
+      test(`${configuration.provider} rotates ${source} material without changing ownership`, async () => {
+        const credential = {
+          authorizerType: "PaymentCredentialProvider" as const,
+          name: "pay",
+          provider: configuration.provider,
+          ...(source === "EXTERNAL" && { secretRef: external }),
+        };
+        const env = Object.entries(configuration.fields)
+          .map(([key, value]) => `AGENTCORE_CREDENTIAL_PAY_${key}=${value}`)
+          .join("\n");
+        const subject = account();
+        await run(subject.provision, await project([credential], env));
+        const arn = subject.contents()[PAY_PROVIDER]!.credentialProviderArn;
+        const rotatedEnv = env
+          .replace("rk_test_example", "rk_test_rotated")
+          .replace("example-secret", "rotated-secret")
+          .replace("example-token", "rotated-token");
+        const rotatedRef = { secretId: "replacement", jsonKey: "new-key" };
+        await run(
+          subject.provision,
+          await project(
+            [{ ...credential, ...(source === "EXTERNAL" && { secretRef: rotatedRef }) }],
+            rotatedEnv,
+          ),
+        );
+        expect(subject.contents()[PAY_PROVIDER]?.credentialProviderArn).toBe(arn);
+        expect(subject.contents()[PAY_PROVIDER]?.operation).toBe("updated");
+        const body = subject.configFor(PAY_PROVIDER) as {
+          providerConfigurationInput: Record<string, Record<string, unknown>>;
+        };
+        const fields = body.providerConfigurationInput[configuration.configKey]!;
+        expect(
+          fields[
+            source === "EXTERNAL" ? `${configuration.secretKey}Config` : configuration.secretKey
+          ],
+        ).toEqual(
+          source === "EXTERNAL"
+            ? rotatedRef
+            : configuration.provider === "Stripe"
+              ? "rk_test_rotated"
+              : configuration.provider === "PayPal"
+                ? "rotated-secret"
+                : "rotated-token",
+        );
+        expect(subject.deleted).toEqual([]);
+      });
+    }
+
+    for (const reference of [false, true]) {
+      test(`${configuration.provider} does not infer an omitted source for ${reference ? "external" : "managed"} updates`, async () => {
+        const credential = {
+          authorizerType: "PaymentCredentialProvider" as const,
+          name: "pay",
+          provider: configuration.provider,
+          ...(reference && { secretRef: external }),
+        };
+        const env = Object.entries(configuration.fields)
+          .map(([key, value]) => `AGENTCORE_CREDENTIAL_PAY_${key}=${value}`)
+          .join("\n");
+        const subject = account({
+          [PAY_PROVIDER]: {
+            credentialProviderArn: paymentArn(PAY_PROVIDER),
+            credentialProviderVendor: configuration.provider,
+            // JSON key presence must not be interpreted as a source discriminator.
+            providerConfigurationOutput: {
+              [configuration.configKey]: {
+                [`${configuration.secretKey}JsonKey`]: "key",
+              },
+            } as unknown as GetPaymentCredentialProviderResponse["providerConfigurationOutput"],
+          },
+        });
+        await run(subject.provision, await project([credential], env));
+        expect(subject.contents()[PAY_PROVIDER]?.operation).toBe("updated");
+        expect(subject.deleted).toEqual([]);
+      });
+    }
+
+    test(`${configuration.provider} managed create and update work without external-secrets support`, async () => {
+      const credential = {
+        authorizerType: "PaymentCredentialProvider" as const,
+        name: "pay",
+        provider: configuration.provider,
+      };
+      const env = Object.entries(configuration.fields)
+        .map(([key, value]) => `AGENTCORE_CREDENTIAL_PAY_${key}=${value}`)
+        .join("\n");
+      const subject = account({}, { externalSecretsDisabled: true });
+      const input = await project([credential], env);
+      await run(subject.provision, input);
+      await run(subject.provision, input);
+      expect(subject.contents()[PAY_PROVIDER]?.operation).toBe("updated");
+      expect(subject.deleted).toEqual([]);
+    });
+  }
+
+  test("external PayPal secret still requires client ID and environment", async () => {
+    const proj = await project([
+      {
+        authorizerType: "PaymentCredentialProvider",
+        name: "pay",
+        provider: "PayPal",
+        secretRef: external,
+      },
+    ]);
+    const subject = account();
+    await expect(run(subject.provision, proj)).rejects.toThrow(
+      "AGENTCORE_CREDENTIAL_PAY_CLIENT_ID, AGENTCORE_CREDENTIAL_PAY_ENVIRONMENT",
+    );
+    expect(Object.keys(subject.contents()).length).toBe(0);
+  });
+
+  test.each(["us-east-1", "JP"])(
+    "invalid merchant region %s fails before any provider writes",
+    async (region) => {
+      const proj = await project(
+        [
+          API_KEY,
+          {
+            authorizerType: "PaymentCredentialProvider",
+            name: "pay",
+            provider: "AmazonPay",
+            secretRef: external,
+          },
+        ],
+        [
+          "AGENTCORE_CREDENTIAL_OPENAI_KEY=example",
+          "AGENTCORE_CREDENTIAL_PAY_MERCHANT_ID=merchant",
+          "AGENTCORE_CREDENTIAL_PAY_STORE_ID=store",
+          "AGENTCORE_CREDENTIAL_PAY_ENVIRONMENT=SANDBOX",
+          `AGENTCORE_CREDENTIAL_PAY_AMAZON_PAY_REGION=${region}`,
+        ].join("\n"),
+      );
+      const subject = account();
+      await expect(run(subject.provision, proj)).rejects.toThrow("merchant region");
+      expect(Object.keys(subject.contents()).length).toBe(0);
+    },
+  );
+});
+
+test("merchant empty placeholders report missing values", async () => {
+  const proj = await project(
+    [{ authorizerType: "PaymentCredentialProvider", name: "pay", provider: "AmazonPay" }],
+    "AGENTCORE_CREDENTIAL_PAY_ENVIRONMENT=''\nAGENTCORE_CREDENTIAL_PAY_AMAZON_PAY_REGION=''\nAGENTCORE_CREDENTIAL_PAY_AUTHORIZATION_TOKEN=''",
+  );
+  await expect(run(account().provision, proj)).rejects.toThrow("missing the values");
+});
+
+test("external Stripe source ignores stale local restricted key", async () => {
+  const proj = await project(
+    [
+      {
+        authorizerType: "PaymentCredentialProvider",
+        name: "pay",
+        provider: "Stripe",
+        secretRef: { secretId: "merchant", jsonKey: "key" },
+      },
+    ],
+    "AGENTCORE_CREDENTIAL_PAY_RESTRICTED_KEY=stale\nAGENTCORE_CREDENTIAL_PAY_PUBLISHABLE_KEY=pk_test_example",
+  );
+  const subject = account();
+  await run(subject.provision, proj);
+  expect(subject.contents()[PAY_PROVIDER]?.config).toEqual({
+    name: PAY_PROVIDER,
+    credentialProviderVendor: "Stripe",
+    providerConfigurationInput: {
+      stripeConfiguration: {
+        restrictedKeyConfig: { secretId: "merchant", jsonKey: "key" },
+        restrictedKeySource: "EXTERNAL",
+        publishableKey: "pk_test_example",
+      },
+    },
+  });
+});
+
+test("a changed external source cannot be silently skipped for an existing merchant provider", async () => {
+  const proj = await project([
+    {
+      authorizerType: "PaymentCredentialProvider",
+      name: "pay",
+      provider: "PayPal",
+      secretRef: { secretId: "replacement", jsonKey: "key" },
+    },
+  ]);
+  const subject = account({
+    [PAY_PROVIDER]: {
+      credentialProviderArn: paymentArn(PAY_PROVIDER),
+      credentialProviderVendor: "PayPal",
+    },
+  });
+  await expect(run(subject.provision, proj)).rejects.toThrow("missing the values");
+  expect(subject.contents()[PAY_PROVIDER]?.operation).toBeUndefined();
+  expect(subject.deleted).toEqual([]);
+});
+
+test.each(["PayPal", "AmazonPay"] as const)(
+  "incomplete %s scaffold fails deployment before provider writes",
+  async (provider) => {
+    const proj = await project([
+      { authorizerType: "PaymentCredentialProvider", name: "pay", provider },
+    ]);
+    const subject = account();
+    await expect(run(subject.provision, proj)).rejects.toThrow("missing the values");
+    expect(Object.keys(subject.contents())).toEqual([]);
+  },
+);

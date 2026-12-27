@@ -125,32 +125,38 @@ describe("CDK Toolkit IO", () => {
 });
 
 describe("performCdkOperation", () => {
-  test("bootstraps the requested environments with the existing stack parameters", async () => {
-    const { calls, loaded } = loadedToolkit();
+  test.each([undefined, "corp"])(
+    "bootstraps using the requested qualifier (%s)",
+    async (qualifier) => {
+      const { calls, loaded } = loadedToolkit();
 
-    expect(
-      await performCdkOperation(
-        loaded,
-        { kind: "bootstrap", environments: ["aws://111122223333/us-east-1"] },
-        runOptions(),
-      ),
-    ).toEqual({ outputs: {} });
+      expect(
+        await performCdkOperation(
+          loaded,
+          { kind: "bootstrap", environments: ["aws://111122223333/us-east-1"], qualifier },
+          runOptions(),
+        ),
+      ).toEqual({ outputs: {} });
 
-    expect(calls.map(({ method }) => method)).toEqual(["bootstrap"]);
-    const [environments, options] = calls[0]!.args as [
-      { getEnvironments: () => Promise<unknown> },
-      { parameters: { parameters: Record<string, unknown> }; source?: unknown },
-    ];
-    expect(await environments.getEnvironments()).toEqual([
-      {
-        name: "aws://111122223333/us-east-1",
-        account: "111122223333",
-        region: "us-east-1",
-      },
-    ]);
-    expect(options.parameters.parameters).toEqual({ createCustomerMasterKey: true });
-    expect(options.source).toBeUndefined();
-  });
+      expect(calls.map(({ method }) => method)).toEqual(["bootstrap"]);
+      const [environments, options] = calls[0]!.args as [
+        { getEnvironments: () => Promise<unknown> },
+        { parameters: { parameters: Record<string, unknown> }; source?: unknown },
+      ];
+      expect(await environments.getEnvironments()).toEqual([
+        {
+          name: "aws://111122223333/us-east-1",
+          account: "111122223333",
+          region: "us-east-1",
+        },
+      ]);
+      expect(options.parameters.parameters).toEqual({
+        createCustomerMasterKey: true,
+        ...(qualifier && { qualifier }),
+      });
+      expect(options.source).toBeUndefined();
+    },
+  );
 
   test("passes an explicit bootstrap template to the Toolkit", async () => {
     const { calls, loaded } = loadedToolkit();

@@ -6,6 +6,7 @@ import type { Context } from "../../../router";
 import { withUserCancellation } from "../../../runnable";
 import { runWithProgress } from "../../../tui/progress";
 import { JsonKey } from "../../keys";
+import { PaymentInvokeContext } from "../../runtime/invoke/paymentContext";
 import {
   parseRuntimeInvokeHeaders,
   resolveRuntimeInvokeSources,
@@ -25,6 +26,9 @@ export async function invokeProjectRuntimeLocally(
     throw new InputValidationError("--json cannot be used with --output-file");
   }
   const protocol = runtime.protocol ?? "HTTP";
+  const paymentContext = PaymentInvokeContext.fromFlags(flags);
+  paymentContext.assertProtocol(protocol);
+  paymentContext.assertContentType(flags["content-type"]);
   const unsupportedFlag = Object.entries({
     target: flags.target,
     qualifier: flags.qualifier,
@@ -60,7 +64,7 @@ export async function invokeProjectRuntimeLocally(
       {
         port: flags.port ?? DEV_PORTS[protocol],
         protocol,
-        payload: sources.payload,
+        payload: paymentContext.apply(sources.payload, flags["content-type"]),
         contentType: flags["content-type"],
         accept: flags.accept,
         runtimeSessionId: flags["session-id"],

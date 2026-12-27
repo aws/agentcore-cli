@@ -40,6 +40,7 @@ class RoutedCommand extends Command {
   // listedInMenu keeps a command without a screen in place in the parent's
   // menu instead of moving it below the command-line-only divider.
   listedInMenu = false;
+  compatibilityParent?: Command;
 
   constructor(readonly handler: Handler) {
     super(handler.name());
@@ -123,6 +124,19 @@ function declareFlags(c: Command, flags: Flag[]): void {
   }
 }
 
+// Commander diagnostics can echo unknown option values or excess arguments.
+// A compatibility family may accept secret sources, so reject parser errors
+// without retaining raw argv in the error or writing it to stderr.
+function protectCompatibilityParseErrors(command: Command): void {
+  command.configureOutput({
+    outputError: () => {
+      throw new InputValidationError(
+        "Invalid command options or arguments; run --help for supported flags",
+      );
+    },
+  });
+}
+
 function declareArguments(c: Command, args: Argument[]): void {
   for (const arg of args) {
     c.addArgument(toCommanderArgument(arg));
@@ -168,6 +182,12 @@ function attachAction(
     const allOptions = command.optsWithGlobals();
 
     recordCommandPath(ctx);
+
+    if (command instanceof RoutedCommand && command.compatibilityParent && command.args.length) {
+      throw new InputValidationError(
+        `Compatibility options cannot be combined with a provider subcommand or positional arguments`,
+      );
+    }
 
     // A group's default action also receives positionals that matched no child.
     // Those are typos, not arguments, so they are named before the default runs.
@@ -242,8 +262,9 @@ export function compile(
   });
   c.description(node.description());
 
+  const fallback = isDefaultHandlerProvider(node) ? node.defaultHandler() : undefined;
   const ownFlags = node.flags();
-  declareFlags(c, ownFlags);
+  declareFlags(c, [...ownFlags, ...(node.children().length ? [] : (fallback?.flags() ?? []))]);
   declareArguments(c, node.arguments());
 
   if (ownFlags.some((f) => f.group)) {
@@ -293,14 +314,44 @@ export function compile(
         const helpGroup = node.helpGroupOf(child.name());
         if (helpGroup) childCommand.helpGroup(helpGroup);
       }
+      if (fallback?.flags().length) protectCompatibilityParseErrors(childCommand);
       c.addCommand(childCommand);
     }
     // A group may also carry a default handler that runs when it is invoked
     // without a subcommand. It executes with this group's own middleware and can
     // read this group's own globals (plus inherited ones) from the context; it
-    // has no own flags/arguments (globals-only).
-    const fallback = isDefaultHandlerProvider(node) ? node.defaultHandler() : undefined;
-    if (fallback) {
+    // parses its local flags only on this no-subcommand path.
+    if (fallback?.flags().length) {
+      // Commander routes unmatched options to this hidden default command. Its
+      // flags therefore never become parent/global options of the typed leaves.
+      // Keep the public group's path and metadata for middleware and the wizard.
+      const compatibility = new RoutedCommand(withEffectiveTuiSupport(fallback, false));
+      protectCompatibilityParseErrors(c);
+      protectCompatibilityParseErrors(compatibility);
+      compatibility.name("__compatibility");
+      compatibility.compatibilityParent = c;
+      compatibility.allowExcessArguments();
+      declareFlags(compatibility, fallback.flags());
+      compatibility.exitOverride((error) => {
+        recordCommandPath(ctx);
+        throw error;
+      });
+      compatibility.helpInformation = () => c.helpInformation();
+      c.addCommand(compatibility, { isDefault: true, hidden: true });
+      c.hook("preSubcommand", (_parent, child) => {
+        if (child === compatibility && c.args[0] === compatibility.name()) {
+          throw new InputValidationError("Choose a documented provider subcommand");
+        }
+      });
+      attachAction(
+        compatibility,
+        withEffectiveTuiSupport(fallback, effectiveTuiSupport && fallback.doesSupportTui()),
+        ctx,
+        [...nextStack, ...(isMiddlewareProvider(fallback) ? fallback.middlewares() : [])],
+        childGlobals,
+        fallback.flags(),
+      );
+    } else if (fallback) {
       c.allowExcessArguments();
       attachAction(
         c,
@@ -311,6 +362,15 @@ export function compile(
         [],
       );
     }
+  } else if (fallback) {
+    attachAction(
+      c,
+      withEffectiveTuiSupport(fallback, effectiveTuiSupport && fallback.doesSupportTui()),
+      ctx,
+      [...nextStack, ...(isMiddlewareProvider(fallback) ? fallback.middlewares() : [])],
+      inheritedGlobals,
+      fallback.flags(),
+    );
   } else {
     // Middleware wraps the node here; the wrapper's logic runs at leaf execution.
     attachAction(c, compiledNode, ctx, nextStack, inheritedGlobals, ownFlags);
@@ -324,6 +384,7 @@ export class Router implements Handler, MiddlewareProvider, DefaultHandlerProvid
   private handlers: Handler[] = [];
   private globalFlags: GlobalFlag[] = [];
   private defaultHandle?: DefaultHandle;
+  private defaultLeafHandler?: Handler;
   private tuiCommandNames?: ReadonlySet<string>;
   private sectionStarts = new Map<string, string>();
   private pendingSection?: string;
@@ -417,7 +478,18 @@ export class Router implements Handler, MiddlewareProvider, DefaultHandlerProvid
   // subcommand (e.g. `agentcore` or `agentcore harness`). It reads group-level
   // flags from the context and has no own flags/arguments.
   default(fn: DefaultHandle): this {
+    this.defaultLeafHandler = undefined;
     this.defaultHandle = fn;
+    return this;
+  }
+
+  /** Preserve a flat command when adding subcommands, without inheriting its local flags. */
+  defaultLeaf(handler: Handler): this {
+    if (handler.arguments().length || handler.children().length) {
+      throw new Error("A default leaf cannot declare arguments or children");
+    }
+    this.defaultHandle = undefined;
+    this.defaultLeafHandler = handler;
     return this;
   }
 
@@ -477,6 +549,7 @@ export class Router implements Handler, MiddlewareProvider, DefaultHandlerProvid
   // like Handler so compile() can wrap it in middleware and execute it uniformly.
 
   defaultHandler(): Handler | undefined {
+    if (this.defaultLeafHandler) return this.defaultLeafHandler;
     const fn = this.defaultHandle;
     if (!fn) return undefined;
     return {

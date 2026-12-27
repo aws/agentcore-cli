@@ -5,11 +5,13 @@ import { tmpdir } from "node:os";
 import { ProcessFailedError, runProcess, type ProcessRunner } from "../../../../io";
 import {
   assertCdkFeatureSupport,
+  cdkAcceptsPassthroughGateway,
   cdkCompatibilityWarning,
   cdkFeaturesFor,
   CDK_FEATURE_RELEASES,
   MINIMUM_COMPATIBLE_CDK_VERSION,
 } from "./compatibility";
+import type { ProjectSpec } from "../../../../projectSchemas/project";
 
 const tempDirectories: string[] = [];
 
@@ -65,6 +67,99 @@ describe("cdkCompatibilityWarning", () => {
   });
 });
 
+describe("cdkAcceptsPassthroughGateway", () => {
+  /** A CDK app whose @aws/agentcore-cdk has the module text `index`. */
+  async function cdkDirectoryWithIndex(index: string | undefined): Promise<string> {
+    const directory = await mkdtemp(join(tmpdir(), "agentcore-cdk-passthrough-gateway-"));
+    tempDirectories.push(directory);
+    if (index === undefined) return directory;
+    const packageDirectory = join(directory, "node_modules", "@aws", "agentcore-cdk");
+    await mkdir(packageDirectory, { recursive: true });
+    await writeFile(
+      join(packageDirectory, "package.json"),
+      JSON.stringify({ name: "@aws/agentcore-cdk", version: "1.1.0", main: "index.js" }),
+    );
+    await writeFile(join(packageDirectory, "index.js"), index);
+    return directory;
+  }
+  /** A library that exports `AgentCoreGatewayTargetSchema` as `schema`, a JS text. */
+  const exporting = (schema: string) => `exports.AgentCoreGatewayTargetSchema = ${schema};\n`;
+  /** As each @aws/agentcore-cdk parses the passthrough of a target: with `gateway`, or `endpoint` only. */
+  const WITH_GATEWAY = exporting(
+    "{ safeParse: (target) => ({ success: typeof target.passthrough.gateway === 'string' }) }",
+  );
+  const ENDPOINT_ONLY = exporting(
+    "{ safeParse: (target) => ({ success: typeof target.passthrough.endpoint === 'string' }) }",
+  );
+  const withNode = test.skipIf(!Bun.which("node"));
+
+  withNode("accepts when the installed library accepts passthrough.gateway", async () => {
+    expect(await cdkAcceptsPassthroughGateway(await cdkDirectoryWithIndex(WITH_GATEWAY))).toEqual({
+      accepts: true,
+    });
+  });
+
+  withNode.each([
+    ["requires passthrough.endpoint", ENDPOINT_ONLY],
+    ["has no AgentCoreGatewayTargetSchema", "exports.Other = 1;\n"],
+  ])("refuses when the installed library %s", async (_, index) => {
+    expect(await cdkAcceptsPassthroughGateway(await cdkDirectoryWithIndex(index))).toEqual({
+      accepts: false,
+      reason: "refuses",
+    });
+  });
+
+  withNode("loads only dist/schema of the library, and not the constructs", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "agentcore-cdk-passthrough-gateway-"));
+    tempDirectories.push(directory);
+    const packageDirectory = join(directory, "node_modules", "@aws", "agentcore-cdk");
+    await mkdir(join(packageDirectory, "dist", "schema"), { recursive: true });
+    await writeFile(
+      join(packageDirectory, "package.json"),
+      JSON.stringify({ name: "@aws/agentcore-cdk", version: "1.1.0", main: "./dist/index.js" }),
+    );
+    // The entry of the package loads the constructs, which a check does not need.
+    await writeFile(
+      join(packageDirectory, "dist", "index.js"),
+      'throw new Error("the check loaded the constructs");\n',
+    );
+    await writeFile(join(packageDirectory, "dist", "schema", "index.js"), WITH_GATEWAY);
+
+    expect(await cdkAcceptsPassthroughGateway(directory)).toEqual({ accepts: true });
+  });
+
+  withNode("says that the library is not installed", async () => {
+    expect(await cdkAcceptsPassthroughGateway(await cdkDirectoryWithIndex(undefined))).toEqual({
+      accepts: false,
+      reason: "not-installed",
+    });
+  });
+
+  withNode("says that the check failed, with the error of the library", async () => {
+    const directory = await cdkDirectoryWithIndex('throw new Error("the library is broken");\n');
+    expect(await cdkAcceptsPassthroughGateway(directory)).toEqual({
+      accepts: false,
+      reason: "failed",
+      detail: "the library is broken",
+    });
+  });
+
+  withNode("says that the check took too long", async () => {
+    const directory = await cdkDirectoryWithIndex("while (true) {}\n");
+    expect(await cdkAcceptsPassthroughGateway(directory, { timeoutMs: 500 })).toEqual({
+      accepts: false,
+      reason: "timed-out",
+    });
+  });
+
+  test("says that build cannot run node", async () => {
+    const directory = await cdkDirectoryWithIndex(WITH_GATEWAY);
+    expect(
+      await cdkAcceptsPassthroughGateway(directory, { node: "/nonexistent/agentcore-test/node" }),
+    ).toEqual({ accepts: false, reason: "no-node" });
+  });
+});
+
 // These run the real Node probe against fake @aws/agentcore-cdk packages.
 describe("assertCdkFeatureSupport", () => {
   const CONTAINER_LOCAL =
@@ -85,6 +180,22 @@ describe("assertCdkFeatureSupport", () => {
     await writeFile(join(packageDirectory, "index.cjs"), code);
     return directory;
   }
+
+  test("detects payment vendor support from the package's payment schemas", async () => {
+    const payments =
+      "exports.PaymentProviderSchema = { safeParse: () => ({ success: true }) };" +
+      "exports.PaymentConnectorSchema = { safeParse: () => ({ success: true }) };";
+    const features = [
+      "merchant payment credentials (Stripe, PayPal, Amazon Pay)",
+      "AwsBilling payment connectors",
+    ] as const;
+    await expect(
+      assertCdkFeatureSupport(await cdkPackage(payments), features),
+    ).resolves.toBeUndefined();
+    await expect(assertCdkFeatureSupport(await cdkPackage(""), features)).rejects.toThrow(
+      `@aws/agentcore-cdk ${CDK_FEATURE_RELEASES["AwsBilling payment connectors"]} or newer`,
+    );
+  });
 
   test("accepts a package that supports every feature the project uses", async () => {
     const directory = await cdkPackage(CONTAINER_LOCAL + CONTAINER_URI);
@@ -142,6 +253,10 @@ describe("assertCdkFeatureSupport", () => {
     expect(CDK_FEATURE_RELEASES).toEqual({
       ContainerLocal: "1.2.0",
       "Runtime containerUri": "1.3.0",
+      "Runtime cpuConfigurations": "1.7.0",
+      "Runtime without entrypoint": "1.8.0",
+      "merchant payment credentials (Stripe, PayPal, Amazon Pay)": "1.4.0",
+      "AwsBilling payment connectors": "1.4.0",
     });
   });
 
@@ -247,6 +362,52 @@ describe("cdkFeaturesFor", () => {
     expect(cdkFeaturesFor({ "runtime/a": "ContainerUri", "harness/h": "ContainerLocal" })).toEqual([
       "ContainerLocal",
       "Runtime containerUri",
+    ]);
+  });
+  test("derives cpuConfigurations feature from runtimes with cpuConfigurations", () => {
+    expect(
+      cdkFeaturesFor(
+        { "runtime/a": "CodeZip" },
+        {
+          credentials: [],
+          runtimes: [
+            { cpuConfigurations: [{ architecture: "X86_64" }] } as ProjectSpec["runtimes"][0],
+          ],
+        },
+      ),
+    ).toContain("Runtime cpuConfigurations");
+    expect(
+      cdkFeaturesFor({ "runtime/a": "CodeZip" }, { credentials: [], runtimes: [] }),
+    ).not.toContain("Runtime cpuConfigurations");
+  });
+
+  test("a runtime without an entrypoint needs the CDK release that allows it", () => {
+    const runtimes = [
+      { name: "zip", build: "CodeZip", entrypoint: "main.py" },
+      { name: "java", build: "Container" },
+    ] as unknown as ProjectSpec["runtimes"];
+    expect(cdkFeaturesFor({}, { credentials: [], runtimes: runtimes.slice(0, 1) })).toEqual([]);
+    expect(cdkFeaturesFor({}, { credentials: [], runtimes })).toEqual([
+      "Runtime without entrypoint",
+    ]);
+  });
+  test("derives payment features from merchant credentials and AwsBilling connectors", () => {
+    const credential = (provider: "CoinbaseCDP" | "Stripe") =>
+      ({ authorizerType: "PaymentCredentialProvider", name: "pay", provider }) as const;
+    const awsBilling = [
+      { name: "billing", connectors: [{ name: "aws", provider: "AwsBilling" }] },
+    ] as unknown as ProjectSpec["payments"];
+    expect(cdkFeaturesFor({}, { credentials: [credential("CoinbaseCDP")], runtimes: [] })).toEqual(
+      [],
+    );
+    expect(
+      cdkFeaturesFor(
+        {},
+        { credentials: [credential("Stripe")], payments: awsBilling, runtimes: [] },
+      ),
+    ).toEqual([
+      "merchant payment credentials (Stripe, PayPal, Amazon Pay)",
+      "AwsBilling payment connectors",
     ]);
   });
 });

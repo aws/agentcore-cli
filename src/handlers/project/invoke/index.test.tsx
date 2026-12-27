@@ -659,3 +659,111 @@ describe("invoke", () => {
     );
   });
 });
+
+describe("project payment invocation context", () => {
+  test("deployed Runtime forwards explicit buyer and legacy context independently of Runtime IDs", async () => {
+    const { core } = await run(
+      [
+        "--runtime",
+        RUNTIME.name,
+        "--payload",
+        '{"prompt":"hi"}',
+        "--payment-user-id",
+        "buyer-a",
+        "--payment-instrument-id",
+        "instrument-a",
+        "--payment-session-id",
+        "payment-session-a",
+        "--session-id",
+        "runtime-session-a",
+        "--user-id",
+        "runtime-user-a",
+      ],
+      { runtimes: [RUNTIME] },
+    );
+    const request = core.runtime.calls.find((call) => call.method === "invokeRuntime")!.args[0] as {
+      payload: Uint8Array;
+      runtimeSessionId: string;
+      runtimeUserId: string;
+    };
+    expect(JSON.parse(new TextDecoder().decode(request.payload))).toEqual({
+      prompt: "hi",
+      user_id: "buyer-a",
+      payment_instrument_id: "instrument-a",
+      payment_session_id: "payment-session-a",
+    });
+    expect(request.runtimeSessionId).toBe("runtime-session-a");
+    expect(request.runtimeUserId).toBe("runtime-user-a");
+  });
+  test("local HTTP Runtime receives the same merchant context without payment headers", async () => {
+    let receivedBody = "";
+    let paymentHeaders: string[] = [];
+    const server = await startHttpServer((request) => {
+      receivedBody = request.body.toString();
+      paymentHeaders = Object.keys(request.headers).filter((key) => key.includes("payment"));
+      return { status: 200, headers: { "content-type": "text/plain" }, body: "ok" };
+    });
+    servers.push(server);
+    const { core, resolved } = await run(
+      [
+        "--runtime",
+        RUNTIME.name,
+        "--local",
+        "--port",
+        String(server.port),
+        "--payload",
+        '{"prompt":"hi","big":9007199254740993}',
+        "--payment-user-id",
+        "buyer-a",
+        "--payment-intent-id",
+        "intent-a",
+      ],
+      { runtimes: [RUNTIME] },
+      { writeTargets: false },
+    );
+    expect(receivedBody).toContain("9007199254740993");
+    expect(JSON.parse(receivedBody)).toMatchObject({
+      user_id: "buyer-a",
+      payment_intent_id: "intent-a",
+    });
+    expect(paymentHeaders).toEqual([]);
+    expect(resolved.targets).toEqual([]);
+    expect(core.runtime.calls).toEqual([]);
+  });
+  test.each(
+    [
+      ["--gateway", GATEWAY.name, "--payment-user-id", "buyer-a"],
+      ["--harness", HARNESS.name, "--payment-user-id", "buyer-a"],
+      ["--runtime", RUNTIME.name, "--payment-intent-id", "intent-a", "--payload", "{}"],
+      ["--runtime", RUNTIME.name, "--payment-user-id", "buyer-a"],
+      [
+        "--runtime",
+        RUNTIME.name,
+        "--payment-user-id",
+        "buyer-a",
+        "--payload",
+        "{}",
+        "--content-type",
+        "text/plain",
+      ],
+    ].map((args) => ({ args })),
+  )("rejects incompatible project context before resolution: %j", async ({ args }) => {
+    const subject = await routedCommand(args, {
+      runtimes: [RUNTIME],
+      harnesses: [HARNESS],
+      agentCoreGateways: [GATEWAY],
+    });
+    await expect(subject.route()).rejects.toThrow();
+    expect(subject.resolved.targets).toEqual([]);
+    expect(subject.core.runtime.calls).toEqual([]);
+  });
+  test("local MCP context fails before invoking a development server", async () => {
+    const subject = await routedCommand(
+      ["--runtime", RUNTIME.name, "--local", "--payload", "{}", "--payment-user-id", "buyer-a"],
+      { runtimes: [{ ...RUNTIME, protocol: "MCP" }] },
+      { writeTargets: false },
+    );
+    await expect(subject.route()).rejects.toThrow("HTTP");
+    expect(subject.core.runtime.calls).toEqual([]);
+  });
+});

@@ -11,9 +11,11 @@ const RuntimeInfraConfigSchema = z.object({
   description: ProjectRuntimeSchema.shape.description,
   executionRoleArn: ProjectRuntimeSchema.shape.executionRoleArn,
   additionalPolicies: ProjectRuntimeSchema.shape.additionalPolicies,
+  workloadIdentityTemplateArn: ProjectRuntimeSchema.shape.workloadIdentityTemplateArn,
   envVars: ProjectRuntimeSchema.shape.envVars,
   networkMode: ProjectRuntimeSchema.shape.networkMode,
   platformVersion: ProjectRuntimeSchema.shape.platformVersion,
+  cpuConfigurations: ProjectRuntimeSchema.shape.cpuConfigurations,
   networkConfig: ProjectRuntimeSchema.shape.networkConfig,
   authorizerType: ProjectRuntimeSchema.shape.authorizerType,
   authorizerConfiguration: ProjectRuntimeSchema.shape.authorizerConfiguration,
@@ -43,16 +45,24 @@ export type RuntimeResourceConfig = z.infer<typeof RuntimeResourceConfigSchema>;
  * language and protocol into app/<name>/, and the user (or their coding agent)
  * writes the code. The spec entry starts with default build settings, which
  * dev, build, and deploy update from the code. With containerUri it deploys an
- * existing image instead, and no files are written.
+ * existing image instead, and no files are written. A container build without a
+ * language gets container docs and no entrypoint: its image decides what runs.
  */
 export const RuntimeDocsConfigSchema = RuntimeInfraConfigSchema.extend({
-  language: z.enum(["Python", "TypeScript"]),
+  language: z.enum(["Python", "TypeScript"]).optional(),
 }).superRefine((data, ctx) => {
   if (data.containerUri !== undefined) {
     for (const issue of containerUriIssues(data)) ctx.addIssue({ code: "custom", ...issue });
     return;
   }
   const container = data.build === "Container" || data.build === "ContainerLocal";
+  if (!container && data.language === undefined) {
+    ctx.addIssue({
+      code: "custom",
+      message: "language is required unless the runtime is a Container or ContainerLocal build",
+      path: ["language"],
+    });
+  }
   if (container && data.dockerfile === undefined) {
     ctx.addIssue({
       code: "custom",

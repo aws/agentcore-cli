@@ -22,6 +22,7 @@ import { projectResourceNames } from "../selection";
 import { RESOURCE_LABELS, type ProjectInvokableResource } from "../types";
 import { createInvokeRuntimeHandler, invokeRuntimeFlags } from "../../runtime/invoke";
 import { invokeProjectRuntimeLocally } from "./runtime";
+import { PaymentInvokeContext } from "../../runtime/invoke/paymentContext";
 
 const RESOURCE = "Resource options:";
 const RESOURCE_TYPES = ["runtime", "harness", "gateway"] as const;
@@ -145,6 +146,14 @@ export function createProjectInvokeHandler(core: Core, io: AppIO) {
         throw new InputValidationError(
           `--${unsupported[0]} does not apply to a ${RESOURCE_LABELS[resourceType]}`,
         );
+      }
+      if (resourceType === "runtime") {
+        const paymentContext = PaymentInvokeContext.fromFlags(flags);
+        paymentContext.assertContentType(flags["content-type"]);
+        if (paymentContext.enabled && flags.payload === undefined)
+          throw new InputValidationError(
+            "Payment context requires --payload for headless invocation",
+          );
       }
       const isProjectName =
         project && projectResourceNames(project, resourceType).includes(identifier);

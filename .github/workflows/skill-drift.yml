@@ -1,0 +1,76 @@
+# Checks that the agentcore commands and options quoted in the AWS Agent Toolkit skills still exist in
+# this CLI. Skills ship from aws/agent-toolkit-for-aws on their own schedule, so a renamed command or a
+# removed flag here leaves them telling agents to run something that fails. This runs after merge and on
+# a schedule rather than on PRs: drift is fixed in the toolkit, not by blocking CLI changes.
+name: skill-drift
+on:
+  push:
+    branches: [v1.x]
+  schedule:
+    # Daily, to also catch toolkit changes that quote commands this CLI does not have.
+    - cron: "23 14 * * *"
+  workflow_dispatch:
+    inputs:
+      toolkit-ref:
+        description: aws/agent-toolkit-for-aws branch, tag, or commit to check
+        type: string
+        default: main
+
+concurrency:
+  group: skill-drift-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  AGENTCORE_TELEMETRY_DISABLED: "1"
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: aws/agent-toolkit-for-aws
+          ref: ${{ inputs.toolkit-ref || 'main' }}
+          path: agent-toolkit-for-aws
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+      - run: bun install --frozen-lockfile
+      # Read help from the bundle users install; it also starts faster than running from source.
+      - run: bun run build
+
+      - name: Check skills against the CLI
+        env:
+          AGENTCORE_BIN: node dist/index.js
+          TOOLKIT: agent-toolkit-for-aws
+        run: |
+          set -o pipefail
+          link_base="https://github.com/aws/agent-toolkit-for-aws/blob/$(git -C "$TOOLKIT" rev-parse HEAD)"
+          bun scripts/check-skill-drift.ts \
+            --skills-dir "$TOOLKIT/skills" \
+            --skills-dir "$TOOLKIT/plugins" \
+            --base "$TOOLKIT" \
+            --json skill-drift.json \
+            --markdown skill-drift.md \
+            --link-base "$link_base"
+
+      - name: Write job summary
+        if: ${{ !cancelled() && hashFiles('skill-drift.md') != '' }}
+        run: cat skill-drift.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() && hashFiles('skill-drift.json') != '' }}
+        with:
+          name: skill-drift
+          path: |
+            skill-drift.json
+            skill-drift.md

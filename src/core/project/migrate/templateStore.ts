@@ -1,14 +1,22 @@
 import { createHash } from "node:crypto";
-import { DescribeStacksCommand, type CloudFormationClient } from "@aws-sdk/client-cloudformation";
+import {
+  DescribeStackResourcesCommand,
+  type CloudFormationClient,
+} from "@aws-sdk/client-cloudformation";
 import { ProjectStateError } from "../../../errors";
 import type { CdkCredentialProvider } from "../backends/cdk/toolkit";
-import { isStackNotFound } from "../backends/cdk/environment";
+import { cloudFormationStackReader } from "./stacks";
 
 /**
  * The largest template CloudFormation accepts inline (TemplateBody), in bytes.
  * Anything bigger has to be uploaded to S3 and passed as a TemplateURL.
  */
 export const MAX_TEMPLATE_BODY_BYTES = 51_200;
+
+/** Whether `template` is too big to pass inline, so a migration has to upload it. */
+export function exceedsInlineLimit(template: unknown): boolean {
+  return Buffer.byteLength(JSON.stringify(template), "utf8") > MAX_TEMPLATE_BODY_BYTES;
+}
 
 /** Where a stack refactor or change set reads a template from: inline, or from S3. */
 export type TemplateLocation = { TemplateBody: string } | { TemplateURL: string };
@@ -45,31 +53,41 @@ export async function templateLocation(
   return { location: { TemplateURL: url }, release: () => resolved.remove(key) };
 }
 
-const BOOTSTRAP_STACK_NAME = "CDKToolkit";
-const BUCKET_OUTPUT = "BucketName";
-
-/**
- * The CDK bootstrap bucket of the account and region `client` is for, read from
- * the bootstrap stack's outputs the way the CDK finds it. v0 deploys always
- * bootstrap, so a deployed project's region has one.
- */
-export async function bootstrapBucket(client: CloudFormationClient): Promise<string> {
-  let outputs;
-  try {
-    const response = await client.send(
-      new DescribeStacksCommand({ StackName: BOOTSTRAP_STACK_NAME }),
+/** Locate the toolkit that owns the bootstrap version parameter used by the deployed stack. */
+export async function bootstrapBucket(
+  client: CloudFormationClient,
+  stackName: string,
+): Promise<string> {
+  const reader = cloudFormationStackReader(client);
+  const application = await reader.describe(stackName);
+  if (!application) throw new ProjectStateError(`Couldn't find deployed stack '${stackName}'.`);
+  const marker = application.Parameters?.find(
+    (parameter) => parameter.ParameterKey === "BootstrapVersion",
+  )?.ParameterValue;
+  // Keep the legacy lookup when the deployed stack records no bootstrap version parameter.
+  let toolkit = "CDKToolkit";
+  if (marker) {
+    const resources = await client.send(
+      new DescribeStackResourcesCommand({ PhysicalResourceId: marker }),
     );
-    outputs = response.Stacks?.[0]?.Outputs;
-  } catch (error) {
-    if (!isStackNotFound(error)) throw error;
+    // A lookup by physical ID returns the resources of the owning stack, including for StackSet instances.
+    const owner = resources.StackResources?.[0]?.StackId;
+    if (!owner) {
+      throw new ProjectStateError(
+        `Couldn't find the bootstrap stack owning '${marker}' for '${stackName}'.`,
+      );
+    }
+    toolkit = owner;
   }
-  const bucket = outputs?.find((output) => output.OutputKey === BUCKET_OUTPUT)?.OutputValue;
+
+  const bootstrap = await reader.describe(toolkit);
+  const bucket = bootstrap?.Outputs?.find(
+    (output) => output.OutputKey === "BucketName",
+  )?.OutputValue;
   if (!bucket) {
     throw new ProjectStateError(
-      `A template is larger than CloudFormation's ${MAX_TEMPLATE_BODY_BYTES}-byte inline limit, ` +
-        `so it has to be uploaded to the CDK bootstrap bucket, but the ${BOOTSTRAP_STACK_NAME} ` +
-        `stack has no ${BUCKET_OUTPUT} output. Bootstrap the environment with ` +
-        "`agentcore deploy`, then try again.",
+      `Migration needs to upload a template larger than ${MAX_TEMPLATE_BODY_BYTES} bytes for '${stackName}'. ` +
+        `Check that its bootstrap stack '${toolkit}' exists and has a BucketName output naming its asset bucket.`,
     );
   }
   return bucket;
@@ -80,6 +98,7 @@ export async function bootstrapBucket(client: CloudFormationClient): Promise<str
  * loaded on first use, since most templates fit inline.
  */
 export function bootstrapBucketStore(config: {
+  stackName: string;
   cloudFormation: CloudFormationClient;
   credentials: CdkCredentialProvider;
   region: string;
@@ -87,7 +106,7 @@ export function bootstrapBucketStore(config: {
   let ready: Promise<{ bucket: string; send: (command: unknown) => Promise<unknown> }> | undefined;
   const connect = () =>
     (ready ??= (async () => {
-      const bucket = await bootstrapBucket(config.cloudFormation);
+      const bucket = await bootstrapBucket(config.cloudFormation, config.stackName);
       const { S3Client } = await import("@aws-sdk/client-s3");
       const client = new S3Client({ credentials: config.credentials, region: config.region });
       return { bucket, send: (command: unknown) => client.send(command as never) };

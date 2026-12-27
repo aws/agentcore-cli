@@ -31,7 +31,8 @@ Use Bun for tooling (`bun install`, `bun run`, `bunx`). Lockfile is `bun.lock`; 
 
 Before finishing a change run `bun test`, `bun run typecheck`, `bun run lint:check`,
 `bun run format:check`, and ideally `bun run build`. These are CI gates in
-`.github/workflows/verify.yml`, along with `bun audit` and `secrets:check`.
+`.github/workflows/verify.yml`, along with `secrets:check`. `bun audit` runs separately in
+`.github/workflows/audit.yml`.
 
 ## Critical gotchas
 

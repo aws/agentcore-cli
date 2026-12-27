@@ -374,6 +374,26 @@ describe("build", () => {
     );
   });
 
+  test("a container runtime without an entrypoint syncs and deploys as it is", async () => {
+    const root = await project({ "app/search/Dockerfile": "FROM scratch\n" });
+    const { entrypoint: _entrypoint, runtimeVersion: _runtimeVersion, ...base } = runtime();
+    const container: ProjectRuntime = { ...base, build: "Container", dockerfile: "Dockerfile" };
+    expect(prepareRuntimes(root, [container], "deploy")).toEqual({
+      runtimes: [container],
+      changed: [],
+      messages: [],
+    });
+  });
+
+  test("going back to CodeZip from a container without an entrypoint names the entrypoint", async () => {
+    const root = await project({});
+    const { entrypoint: _entrypoint, runtimeVersion: _runtimeVersion, ...base } = runtime();
+    const container: ProjectRuntime = { ...base, build: "Container", dockerfile: "Dockerfile" };
+    expect(() => prepareRuntimes(root, [container], "deploy")).toThrow(
+      'add "runtimeVersion" (for example "PYTHON_3_14"), and add "entrypoint" (for example "main.py")',
+    );
+  });
+
   test("the precheck names every container-only field a runtime has to drop to go back", async () => {
     const root = await project({ "app/search/main.py": "", "docker/": "" });
     const container = runtime({
@@ -682,5 +702,55 @@ describe("prepareRuntimes", () => {
     });
     expect(prepareRuntimes(root, [nodeRuntime()], "dev").changed).toEqual([]);
     expect(() => prepareRuntimes(root, [nodeRuntime()], "deploy")).toThrow("no node_modules");
+  });
+});
+
+describe("entrypoint of a CodeZip runtime that runs in a box", () => {
+  const boxed = (overrides: Partial<ProjectRuntime> = {}) =>
+    runtime({ entrypoint: "start.py", box: { version: "1.0.0" }, ...overrides });
+
+  test("stays start.py when pyproject.toml names the agent's main.py, with a warning", async () => {
+    const root = await project({
+      "app/search/pyproject.toml": pyproject(
+        ">=3.12",
+        '[tool.agentcore]\nentrypoint = "main.py"\n',
+      ),
+    });
+
+    const sync = syncRuntimeBuild(boxed(), root, { boxProject: true });
+
+    expect(sync.runtime.entrypoint).toBe("start.py");
+    expect(sync.changes.map(({ field }) => field)).not.toContain("entrypoint");
+    expect(sync.warnings).toEqual([
+      'runtime "search" runs its agent in a box, so its entrypoint stays start.py, which starts ' +
+        "box, and its box profile runs the agent. [tool.agentcore] entrypoint in " +
+        "app/search/pyproject.toml names main.py, which is not used.",
+    ]);
+  });
+
+  test.each([
+    ["a runtime with no box", runtime(), true],
+    ["a box runtime outside a Box project", boxed(), false],
+  ])("still takes the pyproject.toml entrypoint for %s", async (_, synced, boxProject) => {
+    const root = await project({
+      "app/search/pyproject.toml": pyproject(">=3.12", '[tool.agentcore]\nentrypoint = "app.py"\n'),
+    });
+
+    expect(syncRuntimeBuild(synced, root, { boxProject }).runtime.entrypoint).toBe("app.py");
+  });
+
+  test("refuses the switch to a container build when a Dockerfile appears", async () => {
+    const root = await project({
+      "app/search/pyproject.toml": pyproject(">=3.12"),
+      "app/search/start.py": "",
+      "app/search/Dockerfile": "FROM python:3.12\n",
+    });
+
+    expect(() => prepareRuntimes(root, [boxed()], "deploy", { boxProject: true })).toThrow(
+      'runtime "search" runs its agent in a box as a CodeZip agent, but app/search has a ' +
+        "Dockerfile",
+    );
+    // Outside a Box project the Dockerfile still makes it a container build.
+    expect(syncRuntimeBuild(boxed(), root).runtime.build).toBe("Container");
   });
 });

@@ -158,6 +158,13 @@ import type {
 import type {
   GetPaymentInstrumentResponse,
   GetPaymentInstrumentBalanceResponse,
+  CreatePaymentIntentResponse,
+  CreateBuyerApprovalUrlResponse,
+  InitiatePaymentIntentResponse,
+  AuthorizePaymentIntentResponse,
+  CapturePaymentIntentResponse,
+  CancelPaymentIntentResponse,
+  GetPaymentIntentResponse,
   GetPaymentSessionResponse,
   ListPaymentInstrumentsResponse,
   ListPaymentSessionsResponse,
@@ -227,6 +234,8 @@ import type { Logger } from "../logging";
 import type { ReadWriteJson } from "../io";
 import { createSilentLogger } from "./logging";
 import { FsProjectManager, type ProjectBackend } from "../core/project";
+import type { BoxProfileResolver } from "../core/project/boxProfileResolver";
+import { FakeBoxProfileResolver } from "../core/project/boxProfileResolver-test-support";
 import { FsProjectMigrator } from "../core/project/migrate";
 import type { ProjectMigrator } from "../handlers/project/migrate/types";
 import type {
@@ -1398,6 +1407,8 @@ type TestCoreClientOptions = {
   backends?: Partial<Record<ManagedBy, ProjectBackend>>;
   createCloudFormationClient?: CreateCloudFormationClient;
   resolveAccount?: (region: string) => Promise<string>;
+  /** Defaults to a box that resolves a profile to no routes and no rules. */
+  boxProfileResolver?: BoxProfileResolver;
 };
 
 export class TestIdentityClient implements CoreIdentityClient {
@@ -1631,6 +1642,27 @@ export class TestPaymentClient implements CorePaymentClient {
     throw new Error("Unexpected payment call");
   }
   async rotatePaymentConnectorCredentials(): Promise<RotatePaymentConnectorCredentialsResponse> {
+    throw new Error("Unexpected payment call");
+  }
+  async createPaymentIntent(): Promise<CreatePaymentIntentResponse> {
+    throw new Error("Unexpected payment call");
+  }
+  async createBuyerApprovalUrl(): Promise<CreateBuyerApprovalUrlResponse> {
+    throw new Error("Unexpected payment call");
+  }
+  async initiatePaymentIntent(): Promise<InitiatePaymentIntentResponse> {
+    throw new Error("Unexpected payment call");
+  }
+  async authorizePaymentIntent(): Promise<AuthorizePaymentIntentResponse> {
+    throw new Error("Unexpected payment call");
+  }
+  async capturePaymentIntent(): Promise<CapturePaymentIntentResponse> {
+    throw new Error("Unexpected payment call");
+  }
+  async cancelPaymentIntent(): Promise<CancelPaymentIntentResponse> {
+    throw new Error("Unexpected payment call");
+  }
+  async getPaymentIntent(): Promise<GetPaymentIntentResponse> {
     throw new Error("Unexpected payment call");
   }
   async getPaymentSession(): Promise<GetPaymentSessionResponse> {
@@ -2800,6 +2832,8 @@ export class TestCoreClient implements Core {
       // Deploy synthesizes the default target through STS; stub the lookup so
       // tests stay hermetic.
       resolveAccount: options?.resolveAccount ?? (async () => "111122223333"),
+      // CI hosts don't have box installed.
+      boxProfileResolver: options?.boxProfileResolver ?? new FakeBoxProfileResolver(),
     });
   }
 }

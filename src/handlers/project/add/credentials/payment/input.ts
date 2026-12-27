@@ -1,7 +1,7 @@
 import z from "zod";
 import { InputValidationError } from "../../../../../errors";
 import { type AppIO, SourceResolver } from "../../../../../io";
-import type { PaymentProvider } from "../../../../../projectSchemas/payment";
+import type { LegacyPaymentProvider } from "../../../../../projectSchemas/payment";
 import { flag } from "../../../../../router";
 import type { EnvLocalEntry } from "../../../types";
 import { credentialEnvVarName } from "../shared";
@@ -76,7 +76,7 @@ function normalizedIdentifier(name: string, value: string | undefined): string |
 
 export async function resolvePaymentCredentialEnvEntries(input: {
   name: string;
-  provider: PaymentProvider;
+  provider: LegacyPaymentProvider;
   flags: PaymentCredentialInputFlags;
   io?: Pick<AppIO, "stdin">;
 }): Promise<EnvLocalEntry[]> {
@@ -90,6 +90,29 @@ export async function resolvePaymentCredentialEnvEntries(input: {
         invalidFlags.length === 1 ? "is" : "are"
       } not valid with --provider ${provider}`,
     );
+  }
+
+  const secretFlags = [
+    "api-key-secret",
+    "wallet-secret",
+    "app-secret",
+    "authorization-private-key",
+  ] as const;
+  const stdinFlags = secretFlags.filter((flagName) => flags[flagName] === "-");
+  if (stdinFlags.length > 1) {
+    throw new InputValidationError("Only one payment credential secret may read from stdin");
+  }
+  for (const flagName of secretFlags) {
+    const source = flags[flagName];
+    if (
+      source !== undefined &&
+      source !== "-" &&
+      !(source.startsWith("file://") && source.length > 7)
+    ) {
+      throw new InputValidationError(
+        `--${flagName} must come from stdin ('-') or a file ('file://<path>'); inline secret values are not accepted`,
+      );
+    }
   }
 
   const resolver = new SourceResolver({ stdin: io?.stdin });

@@ -19,6 +19,11 @@ import type {
   WorkloadBuilds,
   WorkloadKey,
 } from "../../../handlers/project/types";
+import { stageBoxCodeZip } from "./boxCodeZip";
+import { awsCliWarnings, stageBoxContainers } from "./boxContainer";
+import { boxLocalProfileFile, otelOn, runtimeRunsInBox } from "../templates/boxProfile";
+import { agentStartsUnderOtel } from "../runtimeProfile/rules/additions";
+import { BOX_RELEASE, boxDownloadMessage, resolveBoxLinuxBuild } from "./boxRelease";
 import {
   assertCdkFeatureSupport,
   cdkCompatibilityWarning,
@@ -33,10 +38,13 @@ import {
   type ManagedRepository,
 } from "./cdk/localContainers";
 import { buildxDriverWarning, checkArm64Builder, selectBuildxBuilder } from "./cdk/arm64Builder";
+import { checkAmd64Builder } from "./cdk/amd64Builder";
+import type { ProjectRuntime } from "../../../projectSchemas/runtime";
 import { localImageBuilds } from "./cdk/localImages";
 import { resolveCdkDockerExecutable } from "../../dev/containerTool";
 import { syncCdkDependencies } from "./cdk/dependencies";
 import { declaresNothingDeployable } from "../spec";
+import { prepareTargetSettings } from "./cdk/targetSettings";
 import { defaultSource, type AssetSource } from "../source";
 import {
   createLineSplitter,
@@ -47,17 +55,23 @@ import {
   type ProcessRunner,
   type ReadWriteJson,
 } from "../../../io";
-import { withOutputEvents } from "../events";
+import { withEvents, withOutputEvents } from "../events";
 import type { Logger } from "../../../logging";
 import type { AwsDeploymentTarget } from "../../../projectSchemas/aws-targets";
 import type {
+  BuildBackendInput,
   DeployBackendInput,
   ProjectBackend,
   ResolveDeployedResourcesBackendInput,
   ResolveProjectResourcesBackendInput,
 } from "./types";
-import { createCloudFormationClient } from "../../factories";
-import type { AwsCredentials, CreateCloudFormationClient } from "../../types";
+import { createCloudFormationClient, createSecretsManagerClient } from "../../factories";
+import type {
+  AwsCredentials,
+  CreateCloudFormationClient,
+  CreateSecretsManagerClient,
+} from "../../types";
+import { boxTelemetrySecrets } from "../boxTelemetrySecrets";
 import {
   assertPaymentConnectorCredentials,
   createCredentialProvisioner,
@@ -71,17 +85,33 @@ import {
   type DeployedCredentials,
 } from "./cdk/credentials";
 import {
+  assertPlatformVersions,
+  runtimePlatformVersions,
+  assertPrivateVpcs,
   countDeployableResources,
   stackArtifactForTarget,
   synthCommand,
   type StackArtifact,
 } from "./cdk/assembly";
 import {
+  boundStackName,
   readDeployedState,
   removeTargetState,
   stackReferenceOf,
   updateTargetState,
 } from "./cdk/deployedState";
+import {
+  orphanedTelemetrySecrets,
+  provisionTelemetrySecrets,
+  pruneTelemetrySecrets,
+  removeTelemetrySecrets,
+  secretsManagerCalls,
+  telemetrySecretFieldsOfOtherTargets,
+  telemetrySecretRecords,
+  telemetrySecretsOfOtherTargets,
+  type DeployedTelemetrySecrets,
+  type TelemetrySecretCalls,
+} from "./cdk/telemetrySecrets";
 import {
   bootstrapStackReader,
   createCloudFormationStackReader,
@@ -109,6 +139,15 @@ import {
 import { describeStack } from "./cdk/stackReader";
 
 type StackDescriber = typeof describeStack;
+
+/** The telemetry secrets of one deployment target, and how deploy reaches them. */
+interface TelemetrySecretsOfTarget {
+  readonly calls: TelemetrySecretCalls;
+  /** The secrets the target records, by name. */
+  readonly recorded: DeployedTelemetrySecrets;
+  /** The ARNs another deployment target records, which deploy never deletes. */
+  readonly kept: ReadonlySet<string>;
+}
 
 /**
  * How many trailing Toolkit lines an operation keeps for error context. Matches
@@ -167,6 +206,8 @@ export type CdkBackendConfig = {
   /** Where the CDK package.json this CLI vends is read from, as the pins to sync to. */
   source?: AssetSource;
   createCloudFormationClient?: CreateCloudFormationClient;
+  /** The Secrets Manager client deploy writes the box profiles' telemetry secrets with. */
+  createSecretsManagerClient?: CreateSecretsManagerClient;
   /** Identity client used to provision the project's credential providers. */
   identity: CredentialProviderCalls;
   cdk?: CdkRunner;
@@ -179,10 +220,38 @@ export type CdkBackendConfig = {
   removeCredentials?: CredentialRemover;
   describeStack?: StackDescriber;
   reportPaymentConnectorAuthorizationUrls?: PaymentConnectorAuthorizationUrlReporter;
+  /** The environment box downloads read (HOME for the box cache); process.env by default. */
+  processEnv?: NodeJS.ProcessEnv;
   checkLocalBuilder?: typeof checkArm64Builder;
   resolveContainerExecutable?: () => Promise<string>;
   assertCdkFeatures?: typeof assertCdkFeatureSupport;
 };
+
+/**
+ * A warning for each runtime of `spec` that runs its agent in a box with OTEL on, and whose
+ * AgentCore Runtime profile in `boxNetworks` does not start the agent under opentelemetry-instrument:
+ * build starts only a command of the venv's Python under it, and the agent then sends no traces.
+ */
+export function boxOtelWarnings(
+  spec: Project["spec"],
+  boxNetworks: BuildBackendInput["boxNetworks"],
+): string[] {
+  return spec.runtimes
+    .filter((runtime) => runtimeRunsInBox(spec, runtime) && otelOn(runtime))
+    .filter((runtime) => {
+      const profile = boxNetworks.find(
+        (network) => network.runtime === runtime.name,
+      )?.runtimeProfile;
+      return profile !== undefined && !agentStartsUnderOtel(profile);
+    })
+    .map(
+      (runtime) =>
+        `Runtime '${runtime.name}' runs its agent in a box, and [agent] command in ` +
+        `${boxLocalProfileFile(runtime.name)} does not run the venv's Python, so on AgentCore ` +
+        "Runtime the agent does not start under opentelemetry-instrument and sends no traces. Run " +
+        "the agent with the venv's Python, or set instrumentation.enableOtel to false.",
+    );
+}
 
 // Stacks in these states hold no deployed workloads: deleted, rolled back after a
 // failed first create, or a change set created but never executed.
@@ -199,6 +268,28 @@ function isAuthorizationError(error: unknown): boolean {
     status === 403 ||
     ["AccessDenied", "AccessDeniedException", "UnauthorizedOperation"].includes(error.name)
   );
+}
+
+/** Which CPU architectures the project's ContainerLocal workloads need. */
+function localContainerArchitectures(
+  runtimes: readonly ProjectRuntime[],
+  builds: WorkloadBuilds,
+): { needsArm64: boolean; needsAmd64: boolean } {
+  let needsArm64 = false;
+  let needsAmd64 = false;
+  for (const runtime of runtimes) {
+    const key: WorkloadKey = `runtime/${runtime.name}`;
+    if (builds[key] !== "ContainerLocal") continue;
+    const isX86 =
+      (runtime.cpuConfigurations?.length ?? 0) > 0 &&
+      runtime.cpuConfigurations!.some((c) => c.architecture === "X86_64");
+    if (isX86) needsAmd64 = true;
+    else needsArm64 = true;
+  }
+  for (const [key, build] of Object.entries(builds)) {
+    if (key.startsWith("harness/") && build === "ContainerLocal") needsArm64 = true;
+  }
+  return { needsArm64, needsAmd64 };
 }
 
 /** Builds and deploys projects through the scaffolded CDK app. */
@@ -218,13 +309,18 @@ export class CdkBackend implements ProjectBackend {
   private readonly removeCredentials: CredentialRemover;
   private readonly describeStack: StackDescriber;
   private readonly reportPaymentConnectorAuthorizationUrls: PaymentConnectorAuthorizationUrlReporter;
+  private readonly processEnv: NodeJS.ProcessEnv;
   private readonly checkLocalBuilder: typeof checkArm64Builder;
   private readonly resolveContainerExecutable: () => Promise<string>;
   private readonly assertCdkFeatures: typeof assertCdkFeatureSupport;
   private readonly createCloudFormationClient: CreateCloudFormationClient;
+  private readonly createSecretsManagerClient: CreateSecretsManagerClient;
 
   constructor(config: CdkBackendConfig) {
     this.logger = config.logger;
+    this.processEnv = config.processEnv ?? process.env;
+    this.createSecretsManagerClient =
+      config.createSecretsManagerClient ?? createSecretsManagerClient;
     this.runner = config.runner ?? runProcess;
     this.checkLocalBuilder = config.checkLocalBuilder ?? checkArm64Builder;
     this.resolveContainerExecutable =
@@ -244,7 +340,8 @@ export class CdkBackend implements ProjectBackend {
     const readBootstrapStack = bootstrapStackReader(readStack);
     this.bootstrap =
       config.bootstrap ??
-      ((region, credentials) => probeBootstrap(region, credentials, readBootstrapStack));
+      ((region, credentials, qualifier) =>
+        probeBootstrap(region, credentials, readBootstrapStack, qualifier));
     this.enableTransactionSearch = config.enableTransactionSearch;
     this.resolveAccount = config.resolveAccount ?? resolveAwsAccount;
     this.loadBootstrapTemplate = config.loadBootstrapTemplate ?? loadBootstrapTemplate;
@@ -266,7 +363,7 @@ export class CdkBackend implements ProjectBackend {
   // toolchain or dependencies fails without having provisioned credentials.
   private async *ensureCdkDependencies(
     project: Project,
-    input: BuildProjectInput & { lenient?: boolean },
+    input: BuildProjectInput & BuildBackendInput & { lenient?: boolean },
   ): AsyncGenerator<ProjectEvent, void> {
     const cdkDir = this.cdkDirectory(project);
     await this.checkTool("npm", "Install Node.js: https://nodejs.org/");
@@ -290,12 +387,36 @@ export class CdkBackend implements ProjectBackend {
       disabled: input.disableDependencyManagement,
       lenient: input.lenient,
     });
+    // The zip carries box and the image its box profile, so both are staged before synth packages
+    // the code. The box release downloads only when a CodeZip runtime runs in a box, and its notice
+    // goes out when the download starts, not once staging ends.
+    yield* withEvents(async (emit) => {
+      // Every box runtime ships the pinned box: build set each box.version to it.
+      const box = () =>
+        resolveBoxLinuxBuild(this.processEnv, {
+          runner: this.runner,
+          release: BOX_RELEASE,
+          onDownload: (download) =>
+            emit({ type: "step", message: boxDownloadMessage(download, "AgentCore Runtime") }),
+        });
+      await stageBoxCodeZip(project, input.boxNetworks, box);
+      await stageBoxContainers(project, input.boxNetworks);
+    });
+    for (const message of awsCliWarnings(project, input.boxNetworks)) {
+      yield { type: "warning", message };
+    }
   }
 
   private async *synthesize(
     project: Project,
     explainUndeployedCredentials: boolean,
+    builds: WorkloadBuilds,
+    boxNetworks: BuildBackendInput["boxNetworks"],
   ): AsyncGenerator<ProjectEvent, void> {
+    for (const message of boxOtelWarnings(project.spec, boxNetworks)) {
+      yield { type: "warning", message };
+    }
+
     const compatibilityWarning = await cdkCompatibilityWarning(this.cdkDirectory(project));
     if (compatibilityWarning) {
       yield { type: "warning", message: compatibilityWarning };
@@ -332,15 +453,24 @@ export class CdkBackend implements ProjectBackend {
 
   public async *build(
     project: Project,
-    input: BuildProjectInput = {},
+    input: BuildProjectInput & BuildBackendInput,
   ): AsyncGenerator<ProjectEvent, void> {
+    const configuredTargets = await prepareTargetSettings(project.rootPath, this.json, this.source);
     yield* this.ensureCdkDependencies(project, input);
     const { builds, local } = resolveWorkloads(project);
     // An older CDK package would silently drop settings it does not know.
-    await this.assertCdkFeatures(this.cdkDirectory(project), cdkFeaturesFor(builds), this.runner, {
-      dependenciesManaged: !input.disableDependencyManagement,
-    });
-    yield* this.synthesize(project, true);
+    await this.assertCdkFeatures(
+      this.cdkDirectory(project),
+      cdkFeaturesFor(builds, project.spec),
+      this.runner,
+      {
+        dependenciesManaged: !input.disableDependencyManagement,
+      },
+    );
+    yield* this.synthesize(project, true, builds, input.boxNetworks);
+    for (const target of configuredTargets) {
+      await stackArtifactForTarget(this.json, this.assemblyDirectory(project), target.name, target);
+    }
     yield* this.buildLocalImages(project, builds, local);
   }
 
@@ -363,13 +493,35 @@ export class CdkBackend implements ProjectBackend {
     );
     if (images.length === 0) return;
     const executable = await this.resolveContainerExecutable();
-    yield { type: "step", message: `checking that ${executable} can build Linux ARM64 images` };
-    const report = await this.checkLocalBuilder(this.runner, project.rootPath, executable);
-    const warning = buildxDriverWarning(report, executable);
-    if (warning) yield { type: "warning", message: warning };
-    // Docker with buildx may build with a driver that keeps the image out of the
-    // local store; --load keeps it there. Finch and Podman load by default.
-    const load = report.buildx !== undefined;
+    const { needsArm64, needsAmd64 } = localContainerArchitectures(project.spec.runtimes, builds);
+    // Respect the user's BUILDX_BUILDER env var — do not call selectBuildxBuilder here.
+    // The build path inherits the user's builder choice; selectBuildxBuilder is for deploy
+    // where CDK needs builder coordination.
+    const userBuilder = process.env.BUILDX_BUILDER;
+    const buildxOpts = userBuilder ? { buildxBuilder: userBuilder } : {};
+    let load = false;
+    if (needsAmd64) {
+      yield { type: "step", message: `checking that ${executable} can build Linux AMD64 images` };
+      const amd64Report = await checkAmd64Builder(
+        this.runner,
+        project.rootPath,
+        executable,
+        buildxOpts,
+      );
+      if (amd64Report.buildx) load = true;
+    }
+    if (needsArm64) {
+      yield { type: "step", message: `checking that ${executable} can build Linux ARM64 images` };
+      const report = await this.checkLocalBuilder(
+        this.runner,
+        project.rootPath,
+        executable,
+        buildxOpts,
+      );
+      const warning = buildxDriverWarning(report, executable);
+      if (warning) yield { type: "warning", message: warning };
+      load = report.buildx !== undefined;
+    }
     for (const image of images) {
       yield { type: "step", message: `building ${image.resource} image ${image.tag}` };
       try {
@@ -420,37 +572,86 @@ export class CdkBackend implements ProjectBackend {
     const { builds, local } = input.workloadBuilds
       ? { builds: input.workloadBuilds, local: input.localWorkloads ?? new Map() }
       : resolveWorkloads(project);
-    const deployedState = (await readDeployedState(this.json, project.rootPath)).targets[
-      target.name
-    ];
+    const state = await readDeployedState(this.json, project.rootPath);
+    const deployedState = state.targets[target.name];
+    const boundName = boundStackName(deployedState, target.account, target.region);
+    const assertSameStack = (name: string) => {
+      if (boundName && name !== boundName) {
+        throw new ProjectStateError(
+          `Target '${target.name}' is bound to CloudFormation stack '${boundName}', but its configured stack name resolves to '${name}'. ` +
+            `Set stackName to '${boundName}' to update the existing stack, or use a new target for a separate deployment.`,
+        );
+      }
+    };
+    if (target.stackName) {
+      assertSameStack(target.stackName);
+      const existing = await this.describeStack(target.region, credentials, target.stackName);
+      const recordedStack = deployedState?.stackArn
+        ? existing?.StackId === deployedState.stackArn
+        : boundName === target.stackName;
+      if (
+        existing &&
+        !recordedStack &&
+        !(
+          existing.Tags?.some(
+            (tag) => tag.Key === "agentcore:project-name" && tag.Value === project.name,
+          ) &&
+          existing.Tags?.some(
+            (tag) => tag.Key === "agentcore:target-name" && tag.Value === target.name,
+          )
+        )
+      ) {
+        throw new ProjectStateError(
+          `CloudFormation stack '${target.stackName}' already exists and is not tagged for project '${project.name}' and target '${target.name}'. Choose a different stackName.`,
+        );
+      }
+    }
+    await prepareTargetSettings(project.rootPath, this.json, this.source);
     // CDK builds and publishes ContainerLocal images with CDK_DOCKER and the
     // BUILDX_BUILDER chosen here, so the check runs on that same builder.
     let containerExecutable: string | undefined;
     let buildxBuilder: string | undefined;
     // Before any AWS mutation: an older CDK package would silently drop settings.
-    await this.assertCdkFeatures(this.cdkDirectory(project), cdkFeaturesFor(builds), this.runner, {
-      dependenciesManaged: !input.disableDependencyManagement,
-    });
+    await this.assertCdkFeatures(
+      this.cdkDirectory(project),
+      cdkFeaturesFor(builds, project.spec),
+      this.runner,
+      {
+        dependenciesManaged: !input.disableDependencyManagement,
+      },
+    );
     if (hasLocalContainerBuilds(builds)) {
       containerExecutable = await this.resolveContainerExecutable();
-      yield {
-        type: "step",
-        message: `checking that ${containerExecutable} can build Linux ARM64 images`,
-      };
+      const { needsArm64, needsAmd64 } = localContainerArchitectures(project.spec.runtimes, builds);
       const selection = await selectBuildxBuilder(
         this.runner,
         project.rootPath,
         containerExecutable,
       );
       buildxBuilder = selection.buildxBuilder;
-      const report = await this.checkLocalBuilder(
-        this.runner,
-        project.rootPath,
-        containerExecutable,
-        { ...(buildxBuilder && { buildxBuilder }) },
-      );
-      const warning = selection.warning ?? buildxDriverWarning(report, containerExecutable);
-      if (warning) yield { type: "warning", message: warning };
+      if (needsAmd64) {
+        yield {
+          type: "step",
+          message: `checking that ${containerExecutable} can build Linux AMD64 images`,
+        };
+        await checkAmd64Builder(this.runner, project.rootPath, containerExecutable, {
+          ...(buildxBuilder && { buildxBuilder }),
+        });
+      }
+      if (needsArm64) {
+        yield {
+          type: "step",
+          message: `checking that ${containerExecutable} can build Linux ARM64 images`,
+        };
+        const report = await this.checkLocalBuilder(
+          this.runner,
+          project.rootPath,
+          containerExecutable,
+          { ...(buildxBuilder && { buildxBuilder }) },
+        );
+        const warning = selection.warning ?? buildxDriverWarning(report, containerExecutable);
+        if (warning) yield { type: "warning", message: warning };
+      }
       const roleWarning = byoExecutionRoleWarning(local);
       if (roleWarning) yield { type: "warning", message: roleWarning };
     }
@@ -461,6 +662,16 @@ export class CdkBackend implements ProjectBackend {
     const recorded = deployedState?.resources?.credentials ?? {};
     assertPaymentConnectorCredentials(project, target.name, recorded);
     const orphaned = orphanedCredentials(recorded, project.spec.credentials);
+    // Read before deploy writes the secrets, for the same reason as the credentials.
+    const secrets: TelemetrySecretsOfTarget = {
+      calls: secretsManagerCalls(
+        this.createSecretsManagerClient({ region: target.region, credentials }),
+      ),
+      recorded: state.targets[target.name]?.resources?.boxTelemetrySecrets ?? {},
+      kept: telemetrySecretsOfOtherTargets(state, target.name),
+    };
+    const declaredSecrets = boxTelemetrySecrets(project.spec.name, input.boxNetworks);
+    const orphanedSecrets = orphanedTelemetrySecrets(secrets.recorded, declaredSecrets);
 
     // Credential providers aren't stack resources; the synthesized app reads their
     // ARNs from deployed-state.json, so they must exist and be recorded before synth.
@@ -476,23 +687,45 @@ export class CdkBackend implements ProjectBackend {
       resources: { credentials: provisioned },
     });
 
+    // The box on the Runtime reads its telemetry keys from these when it starts. The orphans
+    // stay recorded until the stack no longer uses them, so a failed stack update forgets none.
+    const stored = yield* provisionTelemetrySecrets(
+      secrets.calls,
+      project,
+      declaredSecrets,
+      this.processEnv,
+    );
+    await this.recordTelemetrySecrets(project, target.name, secrets.recorded, {
+      ...orphanedSecrets,
+      ...telemetrySecretRecords(stored, secrets.recorded),
+    });
+
     // The CDK features were checked before provisioning, above.
-    yield* this.synthesize(project, false);
+    yield* this.synthesize(project, false, builds, input.boxNetworks);
     const assemblyDirectory = this.assemblyDirectory(project);
-    const artifact = await stackArtifactForTarget(this.json, assemblyDirectory, target.name);
+    const artifact = await stackArtifactForTarget(
+      this.json,
+      assemblyDirectory,
+      target.name,
+      target,
+    );
+    if (deployedState?.resources?.stackName) assertSameStack(artifact.stackName);
     // Checked against the stack this deploy is about to update, before teardown
     // detection, bootstrap, or the deploy itself touch it.
+    let deployedTemplate: DeployedTemplate | undefined;
     if (Object.keys(builds).length) {
       yield { type: "step", message: "checking deployed workload build modes" };
-      const warning = await this.assertBuildModesUnchanged(
+      const result = await this.assertBuildModesUnchanged(
         project,
         target,
         credentials,
         builds,
         artifact.stackName,
       );
-      if (warning) yield { type: "warning", message: warning };
+      if (result.warning) yield { type: "warning", message: result.warning };
+      deployedTemplate = result.deployedTemplate;
     }
+    this.assertCpuArchitecturesUnchanged(project, target, deployedTemplate);
     const options = {
       assemblyDirectory,
       credentials,
@@ -505,8 +738,33 @@ export class CdkBackend implements ProjectBackend {
     // with nothing in it as an instruction to delete the stack, and reports that
     // as an ordinary successful deploy.
     if ((await countDeployableResources(this.json, assemblyDirectory, artifact)) === 0) {
-      return yield* this.teardown({ project, artifact, input, options, orphaned, recorded });
+      return yield* this.teardown({
+        project,
+        artifact,
+        input,
+        options,
+        orphaned,
+        recorded,
+        secrets: {
+          ...secrets,
+          recorded: { ...orphanedSecrets, ...telemetrySecretRecords(stored) },
+        },
+      });
     }
+    await assertPrivateVpcs(
+      this.json,
+      assemblyDirectory,
+      artifact,
+      project.spec.runtimes
+        .filter((runtime) => runtime.containment === "PRIVATE_VPC")
+        .map((runtime) => runtime.name),
+    );
+    await assertPlatformVersions(
+      this.json,
+      assemblyDirectory,
+      artifact,
+      runtimePlatformVersions(project.spec.runtimes),
+    );
 
     // Only after a real deploy is confirmed: a teardown (empty assembly) returns
     // above, so a destroy is never blocked by Transaction Search. Never fail the
@@ -526,7 +784,7 @@ export class CdkBackend implements ProjectBackend {
     // its own name, so the probe would miss it and bootstrapping would collide
     // with the resources it already owns. CDK's own version check still runs.
     if (!input.skipBootstrap) {
-      const bootstrap = await this.bootstrap(target.region, credentials);
+      const bootstrap = await this.bootstrap(target.region, credentials, target.bootstrapQualifier);
       this.logger
         .child({
           account: target.account,
@@ -545,6 +803,7 @@ export class CdkBackend implements ProjectBackend {
             {
               kind: "bootstrap",
               environments: [environment],
+              ...(target.bootstrapQualifier && { qualifier: target.bootstrapQualifier }),
               ...(template && { templateFile: template.path }),
             },
             options,
@@ -575,7 +834,10 @@ export class CdkBackend implements ProjectBackend {
     // another's recorded state.
     await updateTargetState(this.json, project.rootPath, target.name, {
       stackArn,
-      resources: { bmaSession: undefined },
+      resources: {
+        bmaSession: undefined,
+        ...(target.stackName && { stackName: target.stackName }),
+      },
     });
 
     const bmaRuntimes = project.spec.runtimes.filter(
@@ -612,6 +874,18 @@ export class CdkBackend implements ProjectBackend {
       targetName: target.name,
       providers: orphaned,
     });
+    const undeleted = yield* removeTelemetrySecrets(secrets.calls, orphanedSecrets, secrets.kept);
+    yield* pruneTelemetrySecrets(
+      secrets.calls,
+      stored,
+      telemetrySecretFieldsOfOtherTargets(state, target.name),
+    );
+    await this.recordTelemetrySecrets(
+      project,
+      target.name,
+      { ...orphanedSecrets, ...telemetrySecretRecords(stored) },
+      { ...undeleted, ...telemetrySecretRecords(stored) },
+    );
 
     // Reported after the stack is up and its ARN recorded: a Quick Create
     // connector is deployed but unusable until someone follows its authorization
@@ -640,6 +914,7 @@ export class CdkBackend implements ProjectBackend {
     options,
     orphaned,
     recorded,
+    secrets,
   }: {
     project: Project;
     artifact: StackArtifact;
@@ -648,9 +923,22 @@ export class CdkBackend implements ProjectBackend {
     /** Providers recorded for this target before the deploy that the spec no longer declares. */
     orphaned: CredentialProviderRef[];
     recorded: DeployedCredentials;
+    /** Every telemetry secret recorded for this target. */
+    secrets: TelemetrySecretsOfTarget;
   }): AsyncGenerator<ProjectEvent, DeployResult> {
     const { target } = input;
     if (!(await this.describeStack(target.region, options.credentials, artifact.stackName))) {
+      // An earlier teardown removed the stack and recorded each secret it could not delete.
+      if (Object.keys(secrets.recorded).length > 0) {
+        yield {
+          type: "step",
+          message:
+            `stack ${artifact.stackName} is gone: deploy deletes the telemetry secrets that an ` +
+            "earlier teardown did not delete",
+        };
+        yield* this.removeTeardownSecrets(project, target.name, secrets);
+        return { outputs: {}, tornDown: true };
+      }
       throw new ProjectStateError(
         `Project '${project.name}' declares no resources to deploy, and no stack ` +
           `'${artifact.stackName}' exists in ${target.account}/${target.region} to remove. ` +
@@ -689,8 +977,43 @@ export class CdkBackend implements ProjectBackend {
         ),
       ],
     });
-    await removeTargetState(this.json, project.rootPath, target.name);
+    // After the stack, since its Runtime may still be reading them.
+    yield* this.removeTeardownSecrets(project, target.name, secrets);
     return { outputs: {}, tornDown: true };
+  }
+
+  /**
+   * Deletes the telemetry secrets of a target that has no stack at this time, and removes the state
+   * of the target. The state keeps only the record of each secret that deploy cannot delete, so
+   * that the next deploy of the target tries again.
+   */
+  private async *removeTeardownSecrets(
+    project: Project,
+    targetName: string,
+    secrets: TelemetrySecretsOfTarget,
+  ): AsyncGenerator<ProjectEvent, void> {
+    const undeleted = yield* removeTelemetrySecrets(secrets.calls, secrets.recorded, secrets.kept);
+    await removeTargetState(this.json, project.rootPath, targetName);
+    if (Object.keys(undeleted).length === 0) return;
+    await updateTargetState(this.json, project.rootPath, targetName, {
+      resources: { boxTelemetrySecrets: undeleted },
+    });
+  }
+
+  /**
+   * Records `next` as the telemetry secrets of `targetName`, unless neither it nor `previous` holds
+   * one, so a project with no third-party telemetry target records nothing.
+   */
+  private async recordTelemetrySecrets(
+    project: Project,
+    targetName: string,
+    previous: DeployedTelemetrySecrets,
+    next: DeployedTelemetrySecrets,
+  ): Promise<void> {
+    if (Object.keys(previous).length === 0 && Object.keys(next).length === 0) return;
+    await updateTargetState(this.json, project.rootPath, targetName, {
+      resources: { boxTelemetrySecrets: Object.keys(next).length > 0 ? next : undefined },
+    });
   }
 
   /**
@@ -796,6 +1119,14 @@ export class CdkBackend implements ProjectBackend {
     const asArn = (value: string | undefined) => (value ? { arn: value } : undefined);
     const asId = (value: string | undefined) => (value ? { id: value } : undefined);
 
+    // The L3 joins a target name that two or more gateways have to its gateway with a colon.
+    const gatewaysByTargetName = new Map<string, number>();
+    for (const gateway of spec.agentCoreGateways) {
+      for (const name of new Set((gateway.targets ?? []).map((target) => target.name))) {
+        gatewaysByTargetName.set(name, (gatewaysByTargetName.get(name) ?? 0) + 1);
+      }
+    }
+
     const identifierOf = (
       resourceType: DeployableResource,
       name: string,
@@ -817,8 +1148,12 @@ export class CdkBackend implements ProjectBackend {
         case "gateway":
           return asArn(byExportName("Gateway", name, "Arn"));
         case "gateway-target":
-          // The L3 exports an id for targets and never an ARN
-          return asId(byExportName("GatewayTarget", name, "Id"));
+          // The L3 exports an id for targets and never an ARN.
+          return asId(
+            (gatewaysByTargetName.get(name) ?? 0) > 1
+              ? byExportName("GatewayTarget", `${owner ?? ""}:${name}`, "Id")
+              : byExportName("GatewayTarget", name, "Id"),
+          );
         case "policy":
           // ExportName: <StackName>-Policy-<engineName>-<policyName>-Arn
           return asArn(byExportName("Policy", owner ?? "", name, "Arn"));
@@ -884,13 +1219,21 @@ export class CdkBackend implements ProjectBackend {
       ...spec.credentials.map(({ name }) => resolve("credential", name)),
       ...spec.evaluators.map(({ name }) => resolve("evaluator", name)),
       ...spec.onlineEvalConfigs.map(({ name }) => resolve("online-eval", name)),
-      ...spec.agentCoreGateways.map((gateway) =>
-        resolve("gateway", gateway.name, {
+      ...spec.agentCoreGateways.map((gateway) => {
+        // A target of a gateway that is not deployed has no id, even when an export has its name.
+        const deployed = identifierOf("gateway", gateway.name) !== undefined;
+        return resolve("gateway", gateway.name, {
           children: (gateway.targets ?? []).map(({ name }) =>
-            resolve("gateway-target", name, { owner: gateway.name }),
+            deployed
+              ? resolve("gateway-target", name, { owner: gateway.name })
+              : {
+                  resourceType: "gateway-target" as const,
+                  name,
+                  deploymentState: "local-only" as const,
+                },
           ),
-        }),
-      ),
+        });
+      }),
       ...spec.policyEngines.map((engine) =>
         resolve("policy-engine", engine.name, {
           children: (engine.policies ?? []).map(({ name }) =>
@@ -925,12 +1268,12 @@ export class CdkBackend implements ProjectBackend {
     credentials: CdkCredentialProvider,
     builds: WorkloadBuilds,
     stackName: string,
-  ): Promise<string | undefined> {
+  ): Promise<{ warning?: string; deployedTemplate?: DeployedTemplate }> {
     let template: string | undefined;
     let deployedStackName = stackName;
     try {
       const stack = await this.describeStack(target.region, credentials, stackName);
-      if (!stack || NOT_DEPLOYED_STACK_STATUSES.has(stack.StackStatus ?? "")) return undefined;
+      if (!stack || NOT_DEPLOYED_STACK_STATUSES.has(stack.StackStatus ?? "")) return {};
       deployedStackName = stack.StackId ?? stackName;
       const client = this.createCloudFormationClient({ region: target.region, credentials });
       const previous = await client.send(
@@ -950,7 +1293,13 @@ export class CdkBackend implements ProjectBackend {
           cause: error,
         });
       }
-      return `${message} Skipping the check because no workload uses ContainerLocal.`;
+      const hasCpuConfigs = project.spec.runtimes.some(
+        (r) => (r.cpuConfigurations?.length ?? 0) > 0,
+      );
+      const skipped = hasCpuConfigs
+        ? "Skipping build-mode and CPU architecture checks."
+        : "Skipping the check because no workload uses ContainerLocal.";
+      return { warning: `${message} ${skipped}` };
     }
     if (!template) {
       throw new ProjectStateError(
@@ -975,7 +1324,54 @@ export class CdkBackend implements ProjectBackend {
           : [],
       },
     );
-    return undefined;
+    return { deployedTemplate: deployed };
+  }
+
+  /**
+   * CPU architecture is immutable after creation (CFN create-only property).
+   * Compares the deployed template's CpuConfigurations against the local spec
+   * and throws if any runtime's architecture would change.
+   *
+   * Accepts the already-read deployed template so the caller can share it with
+   * assertBuildModesUnchanged. When the template is unavailable (first deploy
+   * or permissions), pass undefined — the check is skipped.
+   */
+  private assertCpuArchitecturesUnchanged(
+    project: Project,
+    target: AwsDeploymentTarget,
+    deployedTemplate: DeployedTemplate | undefined,
+  ): void {
+    if (project.spec.runtimes.length === 0 || !deployedTemplate) return;
+
+    const resources = (deployedTemplate as Record<string, unknown>).Resources as
+      Record<string, { Type?: string; Properties?: Record<string, unknown> }> | undefined;
+    if (!resources) return;
+
+    for (const runtime of project.spec.runtimes) {
+      const localArch = runtime.cpuConfigurations?.[0]?.architecture ?? "ARM64";
+      const targetName = project.spec.migratedFrom ? undefined : target.name;
+      const physicalName = [
+        project.name,
+        ...(targetName ? [targetName.replace(/-/g, "_")] : []),
+        runtime.name,
+      ].join("_");
+      const runtimeResources = Object.values(resources).filter(
+        (res) =>
+          res.Type === "AWS::BedrockAgentCore::Runtime" &&
+          String(res.Properties?.AgentRuntimeName ?? "") === physicalName,
+      );
+      for (const res of runtimeResources) {
+        const deployedConfigs = res.Properties?.CpuConfigurations as
+          Array<{ Architecture?: string }> | undefined;
+        const deployedArch = deployedConfigs?.[0]?.Architecture ?? "ARM64";
+        if (deployedArch !== localArch) {
+          throw new ProjectStateError(
+            `Runtime "${runtime.name}" changes cpuConfigurations architecture from ${deployedArch} to ${localArch}. ` +
+              "CPU architecture is immutable after creation. Delete and recreate the Runtime to change architecture.",
+          );
+        }
+      }
+    }
   }
 
   /**

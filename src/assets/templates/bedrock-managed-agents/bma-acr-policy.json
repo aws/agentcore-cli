@@ -4,8 +4,8 @@
     {
       "Sid": "AttachToBmaEnvironment",
       "Effect": "Allow",
-      "Action": ["bedrock-mantle:RegisterEnvironment", "bedrock-mantle:ConnectEnvironment"],
-      "Resource": "arn:*:bedrock-mantle:*:*:project/*"
+      "Action": ["bedrock:RegisterOpenAIEnvironment", "bedrock:CreateOpenAIEnvironmentConnection"],
+      "Resource": "arn:*:bedrock:*:*:project/*/openai-environment/*"
     }
   ]
 }

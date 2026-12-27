@@ -27,6 +27,7 @@ export type BootstrapStackReader = (
 export type BootstrapProbe = (
   region: string,
   credentials: CdkCredentialProvider,
+  qualifier?: string,
 ) => Promise<BootstrapState>;
 export type AccountResolver = (
   region: string,
@@ -113,9 +114,23 @@ export async function probeBootstrap(
   region: string,
   credentials: CdkCredentialProvider,
   read: BootstrapStackReader,
+  qualifier?: string,
 ): Promise<BootstrapState> {
   try {
-    return readBootstrapState(await read(region, credentials));
+    const stacks = await read(region, credentials);
+    const state = readBootstrapState(stacks);
+    if (qualifier) {
+      const installed = stacks?.[0]?.Parameters?.find(
+        (parameter) => parameter.ParameterKey === "Qualifier",
+      )?.ParameterValue;
+      if (installed !== qualifier) {
+        throw new ProjectStateError(
+          `Expected bootstrap qualifier '${qualifier}', but ${BOOTSTRAP_STACK_NAME} reports '${installed ?? "unknown"}'. ` +
+            "For a separate, externally managed bootstrap, set skipBootstrap on the deployment target.",
+        );
+      }
+    }
+    return state;
   } catch (error) {
     if (isStackNotFound(error)) return { kind: "absent" };
     throw error;

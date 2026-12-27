@@ -4,6 +4,7 @@ import {
   ResourceNotFoundException,
   type Oauth2ProviderConfigInput,
   type PaymentProviderConfigurationInput,
+  type PaymentProviderConfigurationOutput,
 } from "@aws-sdk/client-bedrock-agentcore-control";
 import { MalformedServiceResponseError, ProjectStateError } from "../../../../errors/errors";
 import type { CoreIdentityClient } from "../../../../handlers/identity/types";
@@ -21,6 +22,10 @@ import {
   credentialEnvVarName,
 } from "../../../../projectSchemas/credential";
 import type { CoreOptions } from "../../../types";
+import {
+  PaymentEnvironmentSchema,
+  AmazonPayRegionSchema,
+} from "../../../../projectSchemas/payment";
 import { ENV_LOCAL_RELATIVE_PATH, EnvLocalFile } from "../../envLocal";
 import type { CdkCredentialProvider } from "./toolkit";
 
@@ -600,16 +605,21 @@ async function resolvePayment(
 
   const fields = paymentFields(credential, env);
   if ("missing" in fields) {
-    if (existing) return { reuse: paymentProvision(provider, existing) };
+    // A configured external source is an update request. Do not silently ignore it
+    // when other vendor fields needed to send that update are absent.
+    if (existing && !("secretRef" in credential && credential.secretRef)) {
+      return { reuse: paymentProvision(provider, existing) };
+    }
     throw missingPaymentSecrets(name, fields.missing, rootPath);
   }
 
   const input = {
     name: provider,
-    credentialProviderVendor: credential.provider as never,
+    credentialProviderVendor: credential.provider,
     providerConfigurationInput: fields.configuration,
   };
   if (existing) {
+    requirePaymentSourceMatch(credential, provider, existing.providerConfigurationOutput);
     return {
       kind: "update",
       write: async () =>
@@ -623,6 +633,37 @@ async function resolvePayment(
   };
 }
 
+function requirePaymentSourceMatch(
+  credential: PaymentCredential,
+  provider: string,
+  configuration: PaymentProviderConfigurationOutput | undefined,
+): void {
+  let source: string | undefined;
+  switch (credential.provider) {
+    case "Stripe":
+      source = configuration?.stripeConfiguration?.restrictedKeySource;
+      break;
+    case "PayPal":
+      source = configuration?.payPalConfiguration?.clientSecretSource;
+      break;
+    case "AmazonPay":
+      source = configuration?.amazonPayConfiguration?.authorizationTokenSource;
+      break;
+    default:
+      return;
+  }
+  // Identity may omit this metadata when external-secrets support is disabled.
+  // Absence is not evidence of MANAGED ownership; let Identity validate the update.
+  if (source !== "MANAGED" && source !== "EXTERNAL") return;
+  const desired = credential.secretRef ? "EXTERNAL" : "MANAGED";
+  if (source === desired) return;
+  throw new ProjectStateError(
+    `Credential '${credential.name}' cannot change provider '${provider}' from ${source} to ` +
+      `${desired}. Create a credential with a different name and point its connectors to it, ` +
+      "then deploy. The existing provider is unchanged.",
+  );
+}
+
 /**
  * Collects a payment vendor's configuration from the environment, or reports every
  * variable that is unset so the user can fill them in one pass.
@@ -631,31 +672,110 @@ function paymentFields(
   credential: PaymentCredential,
   env: Record<string, string | undefined>,
 ): { configuration: PaymentProviderConfigurationInput } | { missing: string[] } {
-  const read = (suffix: string) => env[credentialEnvVarName(credential.name, suffix)];
-  const missing = credentialEnvironmentVariableNames(credential).filter((key) => !env[key]);
+  const read = (suffix: string) => {
+    const value = env[credentialEnvVarName(credential.name, suffix)];
+    return value?.trim() ? value : undefined;
+  };
+  const invalid = (field: string): never => {
+    throw new ProjectStateError(`Credential '${credential.name}' has an invalid ${field}`);
+  };
+  const environment = read("_ENVIRONMENT");
+  const region = read("_AMAZON_PAY_REGION");
+  if (
+    (credential.provider === "PayPal" || credential.provider === "AmazonPay") &&
+    environment !== undefined &&
+    !PaymentEnvironmentSchema.safeParse(environment).success
+  ) {
+    invalid("environment (expected SANDBOX or LIVE)");
+  }
+  if (
+    credential.provider === "AmazonPay" &&
+    region !== undefined &&
+    !AmazonPayRegionSchema.safeParse(region).success
+  )
+    invalid("Amazon Pay merchant region (expected NA or EU)");
+  if (credential.provider === "Stripe") {
+    const restricted = credential.secretRef ? undefined : read("_RESTRICTED_KEY");
+    const publishable = read("_PUBLISHABLE_KEY");
+    if (restricted !== undefined && !/^rk_(test|live)_\S+$/.test(restricted))
+      invalid("Stripe restricted key");
+    if (publishable !== undefined && !/^pk_(test|live)_\S+$/.test(publishable))
+      invalid("Stripe publishable key");
+    if (restricted && publishable && restricted.split("_")[1] !== publishable.split("_")[1]) {
+      invalid("Stripe key mode combination");
+    }
+  }
+  const missing = credentialEnvironmentVariableNames(credential)
+    .filter((key) => key !== credentialEnvVarName(credential.name, "_PUBLISHABLE_KEY"))
+    .filter((key) => !env[key]?.trim());
   if (missing.length > 0) return { missing };
 
-  if (credential.provider === "CoinbaseCDP") {
-    return {
-      configuration: {
-        coinbaseCdpConfiguration: {
-          apiKeyId: read("_API_KEY_ID")!,
-          apiKeySecret: read("_API_KEY_SECRET")!,
-          walletSecret: read("_WALLET_SECRET")!,
+  switch (credential.provider) {
+    case "CoinbaseCDP":
+      return {
+        configuration: {
+          coinbaseCdpConfiguration: {
+            apiKeyId: read("_API_KEY_ID")!,
+            apiKeySecret: read("_API_KEY_SECRET")!,
+            walletSecret: read("_WALLET_SECRET")!,
+          },
         },
-      },
-    };
+      };
+    case "StripePrivy":
+      return {
+        configuration: {
+          stripePrivyConfiguration: {
+            appId: read("_APP_ID")!,
+            appSecret: read("_APP_SECRET")!,
+            authorizationPrivateKey: read("_AUTHORIZATION_PRIVATE_KEY")!,
+            authorizationId: read("_AUTHORIZATION_ID")!,
+          },
+        },
+      };
+    case "Stripe":
+      return {
+        configuration: {
+          stripeConfiguration: {
+            // Omitted source selects managed storage without requiring the BYOS flag.
+            ...(credential.secretRef
+              ? { restrictedKeyConfig: credential.secretRef, restrictedKeySource: "EXTERNAL" }
+              : { restrictedKey: read("_RESTRICTED_KEY")! }),
+            ...(read("_PUBLISHABLE_KEY") && { publishableKey: read("_PUBLISHABLE_KEY") }),
+          },
+        },
+      };
+    case "PayPal":
+      return {
+        configuration: {
+          payPalConfiguration: {
+            clientId: read("_CLIENT_ID")!,
+            environment: PaymentEnvironmentSchema.parse(environment),
+            ...(credential.secretRef
+              ? { clientSecretConfig: credential.secretRef, clientSecretSource: "EXTERNAL" }
+              : { clientSecret: read("_CLIENT_SECRET")! }),
+          },
+        },
+      };
+    case "AmazonPay":
+      return {
+        configuration: {
+          amazonPayConfiguration: {
+            merchantId: read("_MERCHANT_ID")!,
+            storeId: read("_STORE_ID")!,
+            environment: PaymentEnvironmentSchema.parse(environment),
+            amazonPayRegion: AmazonPayRegionSchema.parse(region),
+            ...(credential.secretRef
+              ? {
+                  authorizationTokenConfig: credential.secretRef,
+                  authorizationTokenSource: "EXTERNAL",
+                }
+              : {
+                  authorizationToken: read("_AUTHORIZATION_TOKEN")!,
+                }),
+          },
+        },
+      };
   }
-  return {
-    configuration: {
-      stripePrivyConfiguration: {
-        appId: read("_APP_ID")!,
-        appSecret: read("_APP_SECRET")!,
-        authorizationPrivateKey: read("_AUTHORIZATION_PRIVATE_KEY")!,
-        authorizationId: read("_AUTHORIZATION_ID")!,
-      },
-    },
-  };
 }
 
 /**
