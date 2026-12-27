@@ -59,7 +59,7 @@ fail. `README.md` in this folder explains each rule in more detail.
 ## Must not
 
 - Do not hardcode secrets or put `.env` files in this folder. Use
-  `agentcore add credential` and AgentCore Identity. `agentcore dev` does not
+  `agentcore add credentials` and AgentCore Identity. `agentcore dev` does not
   leave `.env` files out of the image, so list them in the ignore file Docker
   reads: `<Dockerfile name>.dockerignore` if it exists, otherwise `.dockerignore`.
 - Do not edit `agentcore/agentcore.json` unless the user asks. Do not add an

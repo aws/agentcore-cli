@@ -74,7 +74,7 @@ in more detail.
 - Do not use top-level `await` in `main.ts` or anything it imports; the
   bundle is CommonJS.
 - Do not hardcode secrets or put `.env` files in this folder. Use
-  `agentcore add credential` and `withApiKey`.
+  `agentcore add credentials` and `withApiKey`.
 - Do not edit `agentcore/agentcore.json` unless the user asks. Set the build
   settings in the code instead (`Dockerfile`, `engines.node`); the CLI updates
   `agentcore.json` from them.
