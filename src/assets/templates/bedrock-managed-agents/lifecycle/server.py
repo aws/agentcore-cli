@@ -620,7 +620,7 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def send_json(self, status: HTTPStatus, body: dict[str, Any]) -> None:
-        """Sends the real status, so BMA reports a setup error as the customer's to fix."""
+        """Sends the real status, so BMA reports a failure in this Runtime, not in BMA."""
         encoded = json.dumps(body).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
