@@ -1296,6 +1296,7 @@ describe("FsProjectManager.addResource", () => {
       scaffoldRuntimeInput: ScaffoldRuntimeInput = AGENT_PYTHON,
     ) {
       const checkedTools: string[] = [];
+      const accounts: string[] = [];
       const deployCalls: { project: Project; input: DeployBackendInput }[] = [];
       let missingTool: string | undefined;
       const backend: ProjectBackend = {
@@ -1323,6 +1324,10 @@ describe("FsProjectManager.addResource", () => {
           checkedTools.push(candidate);
           if (candidate === missingTool) throw new Error(`${candidate} is missing`);
         },
+        resolveAccount: async (region) => {
+          accounts.push(region);
+          return "111122223333";
+        },
       });
       const { project } = await runCreate(subject, {
         name: "example",
@@ -1336,7 +1341,7 @@ describe("FsProjectManager.addResource", () => {
       );
       missingTool = missingToolAfterCreate;
       checkedTools.length = 0;
-      return { subject, project, checkedTools, deployCalls };
+      return { subject, project, checkedTools, accounts, deployCalls };
     }
 
     test.each(PUBLIC_ACCESS_POINT_MOUNTS)(
@@ -1620,13 +1625,13 @@ describe("FsProjectManager.addResource", () => {
       await writeFile(specPath, JSON.stringify(spec, null, 2));
     }
 
-    async function deployOutcome(subject: FsProjectManager, project: Project) {
+    async function deployOutcome(subject: FsProjectManager, project: Project, target = "primary") {
       // Re-resolve so the deploy sees the spec as edited on disk.
       const fresh = (await subject.resolve({ filePath: project.rootPath }))!;
       const steps: string[] = [];
       try {
         const generator = subject.deploy(fresh, {
-          target: "primary",
+          target,
           region: "us-east-1",
           confirmTeardown: async () => false,
         });
@@ -1850,13 +1855,7 @@ describe("FsProjectManager.addResource", () => {
       });
     });
 
-    test("deploy refuses a Bedrock Managed Agents runtime from an earlier template", async () => {
-      await inTempDirectory();
-      const { subject, project, deployCalls } = await projectWithTarget(
-        "us-east-1",
-        undefined,
-        BEDROCK_MANAGED_AGENTS,
-      );
+    async function writeEarlierBmaPolicy(project: Project) {
       const runtime = project.spec.runtimes[0]!;
       await writeFile(
         join(project.rootPath, runtime.codeLocation, "bma-acr-policy.json"),
@@ -1871,6 +1870,17 @@ describe("FsProjectManager.addResource", () => {
           ],
         }),
       );
+      return runtime;
+    }
+
+    test("deploy refuses a Bedrock Managed Agents runtime from an earlier template", async () => {
+      await inTempDirectory();
+      const { subject, project, deployCalls } = await projectWithTarget(
+        "us-east-1",
+        undefined,
+        BEDROCK_MANAGED_AGENTS,
+      );
+      const runtime = await writeEarlierBmaPolicy(project);
 
       const { error } = await deployOutcome(subject, project);
       expect(error).toBeInstanceOf(ProjectStateError);
@@ -1879,6 +1889,19 @@ describe("FsProjectManager.addResource", () => {
       );
       expect(String(error)).toContain("Update a project from an earlier template");
       expect(deployCalls).toEqual([]);
+    });
+
+    test("first deploy refuses an earlier Bedrock Managed Agents runtime before STS or aws-targets.json", async () => {
+      await inTempDirectory();
+      const { subject, project, accounts, deployCalls } =
+        await projectWithoutTarget(BEDROCK_MANAGED_AGENTS);
+      await writeEarlierBmaPolicy(project);
+
+      const { error } = await deployOutcome(subject, project, "default");
+      expect(error).toBeInstanceOf(ProjectStateError);
+      expect(accounts).toEqual([]);
+      expect(deployCalls).toEqual([]);
+      expect(existsSync(join(project.rootPath, "agentcore", "aws-targets.json"))).toBe(false);
     });
 
     test("deploy proceeds for a Bedrock Managed Agents runtime from the current template", async () => {

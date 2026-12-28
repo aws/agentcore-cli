@@ -20,6 +20,7 @@ import contextlib
 import json
 import mmap
 import os
+import re
 import shlex
 import signal
 import subprocess
@@ -30,6 +31,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from opentelemetry import propagate, trace
 
@@ -84,6 +86,53 @@ WARMUP_MAPS: list[mmap.mmap] = []
 WARMUP_LOCK = threading.Lock()
 RESTART_DELAY_SECONDS = 5
 STOP_GRACE_SECONDS = 3
+
+
+ENDPOINT_CHARACTERS = re.compile(r"[A-Za-z0-9.:/_~-]+")
+ENDPOINT_PATH = re.compile(r"(?:/[A-Za-z0-9._~-]+)*/?")
+
+
+def split_endpoint(value: Any) -> tuple[str, str] | None:
+    """Returns the origin and the path of an https endpoint, or None if it is not one."""
+    if not isinstance(value, str) or not ENDPOINT_CHARACTERS.fullmatch(value):
+        return None
+    try:
+        parsed = urlsplit(value)
+        port = parsed.port
+    except ValueError:
+        return None
+    if parsed.scheme != "https" or not parsed.hostname:
+        return None
+    if not ENDPOINT_PATH.fullmatch(parsed.path) or {".", ".."} & set(
+        parsed.path.split("/")
+    ):
+        return None
+    suffix = "" if port in (None, 443) else f":{port}"
+    return f"https://{parsed.hostname}{suffix}", parsed.path.rstrip("/")
+
+
+def relay_origin() -> str:
+    """Returns the only origin that the exec-server connects to."""
+    split = split_endpoint(
+        os.environ.get("BMA_RELAY_ORIGIN")
+        or f"https://{BMA_REMOTE_SERVICE}.{AWS_REGION}.amazonaws.com"
+    )
+    if split is None or split[1]:
+        raise SystemExit(
+            "BMA_RELAY_ORIGIN must be an https origin, such as https://host"
+        )
+    return split[0]
+
+
+RELAY_ORIGIN = relay_origin()
+
+
+def relay_endpoint(endpoint: Any) -> str | None:
+    """Returns the endpoint on RELAY_ORIGIN, or None if it is on another origin."""
+    split = split_endpoint(endpoint)
+    if split is None or split[0] != RELAY_ORIGIN:
+        return None
+    return RELAY_ORIGIN + split[1]
 
 
 def usable_dir(preferred: Path, fallback: Path) -> Path:
@@ -158,6 +207,13 @@ BAD_ATTACHMENT = {
         "attachment_generation must be a non-negative integer"
     )
 }
+RELAY_NOT_ALLOWED = {
+    "error_type": "RelayNotAllowed",
+    "error": (
+        "endpoint is not on the relay origin of this Runtime; to use another endpoint, "
+        "set BMA_RELAY_ORIGIN on the Runtime"
+    ),
+}
 EXEC_SERVER_DOWN = {"error": "the exec-server did not start"}
 ATTACHMENT_TEXT_FIELDS = (
     "environment_id",
@@ -218,6 +274,16 @@ class Lifecycle:
                     saved.get("attachment") if isinstance(saved, dict) else None
                 )
                 if valid_attachment(attachment):
+                    endpoint = relay_endpoint(attachment["endpoint"])
+                    if endpoint is None:
+                        failed(
+                            span,
+                            "saved_relay_not_allowed",
+                            RELAY_NOT_ALLOWED["error"],
+                            endpoint=attachment["endpoint"],
+                        )
+                        return
+                    attachment["endpoint"] = endpoint
                     self.attachment = attachment
                     log("state_loaded", **attachment)
                     self._ensure_running_locked("state_loaded")
@@ -242,6 +308,10 @@ class Lifecycle:
         parsed = parse_attachment(request)
         if parsed is None:
             return HTTPStatus.BAD_REQUEST, BAD_ATTACHMENT
+        endpoint = relay_endpoint(request.get("endpoint") or f"{RELAY_ORIGIN}/openai")
+        if endpoint is None:
+            log("relay_not_allowed", endpoint=request["endpoint"])
+            return HTTPStatus.FORBIDDEN, RELAY_NOT_ALLOWED
         workspace = request.get("workspace")
         directory = workspace.get("directory") if isinstance(workspace, dict) else None
         if not isinstance(directory, str) or not Path(directory).is_absolute():
@@ -259,19 +329,17 @@ class Lifecycle:
                     "error": f"cannot create workspace.directory: {error}"
                 }
         environment_id, generation = parsed
-        region = request.get("region") or AWS_REGION
         attachment = {
             "environment_id": environment_id,
             "attachment_generation": generation,
             "workspace_directory": directory,
-            "endpoint": request.get("endpoint")
-            or f"https://{BMA_REMOTE_SERVICE}.{region}.amazonaws.com/openai",
-            "region": region,
+            "endpoint": endpoint,
+            "region": request.get("region") or AWS_REGION,
             "service": request.get("service") or BMA_REMOTE_SERVICE,
         }
         if not valid_attachment(attachment):
             return HTTPStatus.BAD_REQUEST, {
-                "error": "workspace.directory, endpoint, region, and service must be strings"
+                "error": "workspace.directory, region, and service must be strings"
             }
 
         with self.lock:
@@ -433,7 +501,7 @@ class Lifecycle:
                 *(TELEMETRY_OVERRIDES if self._ensure_collector_locked() else []),
                 "exec-server",
                 "--remote",
-                f"{attachment['endpoint'].rstrip('/')}/v1",
+                f"{attachment['endpoint']}/v1",
                 "--environment-id",
                 attachment["environment_id"],
                 "--remote-transport",
@@ -552,11 +620,9 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def send_json(self, status: HTTPStatus, body: dict[str, Any]) -> None:
-        """Sends HTTP 200, because the Runtime drops the body of any other status."""
-        if status != HTTPStatus.OK:
-            body = {**body, "status_code": int(status)}
+        """Sends the real status, so BMA reports a failure in this Runtime, not in BMA."""
         encoded = json.dumps(body).encode("utf-8")
-        self.send_response(HTTPStatus.OK)
+        self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(encoded)))
         self.end_headers()
@@ -612,7 +678,7 @@ class Handler(BaseHTTPRequestHandler):
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             log("warmup_failed", type=kind, error=str(error))
             self.send_json(
-                HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(error), "type": kind}
+                HTTPStatus.OK, {"status": "failed", "error": str(error), "type": kind}
             )
             return
         log("warmup", type=kind, seconds=round(time.monotonic() - started, 2))
@@ -620,6 +686,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         if self.path == "/warmup":
+            self.read_body()
             self.warmup()
             return
         if self.path != "/invocations":
@@ -662,6 +729,13 @@ class Handler(BaseHTTPRequestHandler):
             span.set_attribute("http.response.status_code", int(status))
             if status >= HTTPStatus.INTERNAL_SERVER_ERROR:
                 span.set_status(trace.StatusCode.ERROR)
+        if status != HTTPStatus.OK:
+            log(
+                "invocation_failed",
+                action=action,
+                status=int(status),
+                error=body["error"],
+            )
         self.send_json(status, body)
 
     def log_message(self, message_format: str, *args: Any) -> None:

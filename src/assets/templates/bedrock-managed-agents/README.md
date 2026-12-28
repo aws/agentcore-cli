@@ -17,9 +17,9 @@ environment where BMA runs commands. The ACR has no model code.
 
 Do not change `lifecycle/server.py`. It must match the lifecycle calls that BMA makes.
 
-The server always sends HTTP 200, because the Runtime changes any other status to 424 and drops the body. If a call
-fails, the body has the HTTP status code of the failure in `status_code` and the reason in `error`, for example
-`{"error": "the exec-server did not start", "status_code": 503}`.
+If a call fails, the server sends the HTTP status of the failure, for example 503. The Runtime changes that status to 424
+and drops the body, and BMA reports a Runtime error. To find the reason, search the Runtime logs for
+`invocation_failed`. The log line has the `action`, the `status`, and the `error`.
 
 # Codex version
 
@@ -104,6 +104,7 @@ To change a setting of the server, add the variable to `envVars` of the agent in
 | `BMA_HOME_DIR` | The home directory of the image user | `HOME` of the exec-server. |
 | `BMA_CODEX_HOME` | `.codex` in `BMA_HOME_DIR` | `CODEX_HOME` of the exec-server. |
 | `BMA_CODEX_BINARY` | `/opt/bma/bin/codex` | The Codex binary. |
+| `BMA_RELAY_ORIGIN` | `https://bedrock.<region>.amazonaws.com` | The only origin that the exec-server connects to. If the activate call has an endpoint on another origin, the server returns status 403. |
 | `BMA_MAX_TURN_LEASE` | `300` | The longest turn lease, in seconds. The server changes a longer request to this value. |
 
 
