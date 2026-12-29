@@ -22,6 +22,8 @@ type RuntimeTemplateTestCase = {
   /** The runtime's runtimeVersion, written into agentcore.json after create; the template's otherwise. */
   runtimeVersion?: string;
   skip?: boolean;
+  /** Flags passed to `agentcore create` after the template's, such as `--containment private-vpc`. */
+  createFlags?: string[];
   /**
    * A Strands Box template: it runs its agent in a box on AgentCore Runtime, so the test checks the
    * Runtime's logs for box starting it. `agentcore dev` runs box on the protocol's fixed ingress port (8080, 8000 or 9000), so the
@@ -902,6 +904,95 @@ describe.skipIf(!BOX_ON_PATH)(
   },
 );
 
+// `agentcore create --containment private-vpc` puts the runtime in a private VPC of its own, with
+// no internet path: no internet gateway and no NAT gateway, only interface endpoints. The agent
+// still answers, which proves its model calls reach Bedrock through the Box gateway's endpoint,
+// and it recalls a fact within a session, which proves its Memory calls reach the AgentCore data
+// plane through the VPC's endpoint. It runs for the CodeZip template and the container one, whose
+// image CodeBuild builds and the runtime pulls from ECR. A project holds one private-VPC runtime,
+// so each is a project of its own. The L3 retains each VPC when the stack goes, because AgentCore
+// keeps the runtime's network interfaces for up to 8 hours; e2eTest/setup.ts deletes it later.
+const PRIVATE_VPC_TEMPLATES = [
+  "agent-python-strands-box",
+  "agent-python-strands-box-container",
+].map((template) => {
+  const runtime = BOX_TEMPLATES.find((t) => t.template === template);
+  if (!runtime) throw new Error(`BOX_TEMPLATES lacks the ${template} case`);
+  return runtime;
+});
+
+// In CI they run on the Linux x86-64 runner only. What they check happens on AgentCore Runtime, not
+// on the runner, and every runner deploys to one account and region: on all three runners with box,
+// a run would hold 6 private VPCs at once, over an account's default quota of 5 per region.
+const PRIVATE_VPC_RUNNER =
+  process.env.CI !== "true" || (process.platform === "linux" && process.arch === "x64");
+
+describe.skipIf(!BOX_ON_PATH || !PRIVATE_VPC_RUNNER)(
+  "private-VPC containment on AgentCore Runtime for the Strands Box templates",
+  { tags: [TAGS.BOX, TAGS.PRIVATE_VPC] },
+  () => {
+    const cli = new CliRunner();
+
+    test.concurrent.each(PRIVATE_VPC_TEMPLATES)(
+      "$name: a private-VPC runtime has no internet path and still reaches its model and Memory",
+      { timeout: DEPLOY_TEST_TIMEOUT },
+      async (runtime) => {
+        const projectDir = await createTemplateProject(cli, {
+          ...runtime,
+          createFlags: ["--containment", "private-vpc"],
+        });
+        const spec = JSON.parse(
+          await readFile(join(projectDir, "agentcore", "agentcore.json"), "utf8"),
+        ) as { runtimes: { name: string; containment?: string }[] };
+        expect(spec.runtimes.map((runtime) => runtime.containment)).toEqual(["PRIVATE_VPC"]);
+
+        const color = `teal${Date.now().toString(36).slice(-4)}`;
+        await deployed(cli, projectDir, async () => {
+          const types = await stackResourceTypes(projectDir);
+          expect(types).toContain("AWS::EC2::VPC");
+          expect(types).toContain("AWS::EC2::VPCEndpoint");
+          expect(types).not.toContain("AWS::EC2::InternetGateway");
+          expect(types).not.toContain("AWS::EC2::NatGateway");
+          expect(types).not.toContain("AWS::EC2::EgressOnlyInternetGateway");
+
+          const session = getSessionId(`${runtime.name}-vpc`);
+          await ask(
+            cli,
+            projectDir,
+            CREATED_RUNTIME_NAME,
+            session,
+            `My favorite color is ${color}. Remember it.`,
+          );
+          expect(
+            await ask(cli, projectDir, CREATED_RUNTIME_NAME, session, "What is my favorite color?"),
+          ).toMatch(new RegExp(color, "i"));
+          await assertRunsInBox(cli, projectDir);
+        });
+      },
+    );
+  },
+);
+
+/**
+ * The resource types of the stack that `projectDir` last deployed, from the template that deploy
+ * synthesized into agentcore/cdk/cdk.out.
+ */
+async function stackResourceTypes(projectDir: string): Promise<string[]> {
+  const cdkOut = join(projectDir, "agentcore", "cdk", "cdk.out");
+  const templates = (await readdir(cdkOut)).filter((file) => file.endsWith(".template.json"));
+  expect(templates.length).toBeGreaterThan(0);
+  const types: string[] = [];
+  for (const file of templates) {
+    const template = JSON.parse(await readFile(join(cdkOut, file), "utf-8")) as {
+      Resources?: Record<string, { Type?: string }>;
+    };
+    for (const resource of Object.values(template.Resources ?? {})) {
+      if (resource.Type) types.push(resource.Type);
+    }
+  }
+  return types;
+}
+
 /**
  * The text of an invoke reply. A streamed reply is server-sent events, whose text arrives split
  * across `contentBlockDelta` events, so a word can span two of them; the text is their join. Any
@@ -1475,7 +1566,16 @@ async function createTemplateProject(
   const created = parseResult(
     ProjectCreatedSchema,
     await cli.run(
-      ["create", "--name", projectName, "--template", runtime.template, "--skip-git", "--json"],
+      [
+        "create",
+        "--name",
+        projectName,
+        "--template",
+        runtime.template,
+        ...(runtime.createFlags ?? []),
+        "--skip-git",
+        "--json",
+      ],
       parent,
     ),
   );

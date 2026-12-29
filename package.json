@@ -50,6 +50,7 @@
     "*.{json,md}": "prettier --write"
   },
   "devDependencies": {
+    "@aws-sdk/client-ec2": "^3.1121.0",
     "@secretlint/secretlint-rule-preset-recommend": "^12.2.0",
     "@types/bun": "latest",
     "@types/cross-spawn": "^6.0.6",
