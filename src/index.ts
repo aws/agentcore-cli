@@ -5,6 +5,8 @@ import { CoreClient } from "./core";
 import { detectProjectFormat, enclosingProjectRoot } from "./core/project/fsUtils";
 import { createRuntimeShellOpener } from "./core/runtimeShell";
 import {
+  createRegistryControlClient,
+  createRegistryDataClient,
   createApplicationSignalsClient,
   createCloudFormationClient,
   createControlClient,
@@ -95,6 +97,8 @@ process.exit(
         createIamClient,
         createLogsClient,
         createXrayClient,
+        createRegistryControlClient,
+        createRegistryDataClient,
         createApplicationSignalsClient,
         openRuntimeShell: createRuntimeShellOpener(),
         logger: rootLogger.child({ module: "core" }),

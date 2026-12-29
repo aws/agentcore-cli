@@ -1,3 +1,5 @@
+import type { AgentRegistryClient } from "@aws-sdk/client-agent-registry";
+import type { AgentRegistryControlClient } from "@aws-sdk/client-agent-registry-control";
 import type { BedrockAgentCoreControlClient } from "@aws-sdk/client-bedrock-agentcore-control";
 import type { BedrockAgentCoreClient } from "@aws-sdk/client-bedrock-agentcore";
 import type { IAMClient } from "@aws-sdk/client-iam";
@@ -48,6 +50,10 @@ export type CredentialedClientConfig = {
 // Factories construct an SDK client from a ClientConfig. Injecting these (rather
 // than the clients themselves) lets CoreClient create/cache one client per config
 // while keeping construction swappable for unit tests.
+export type CreateRegistryControlClient = (
+  config: ClientConfig,
+) => Promise<AgentRegistryControlClient>;
+export type CreateRegistryDataClient = (config: ClientConfig) => Promise<AgentRegistryClient>;
 export type CreateControlClient = (config: ClientConfig) => BedrockAgentCoreControlClient;
 export type CreateDataClient = (config: ClientConfig) => BedrockAgentCoreClient;
 export type CreateIamClient = (config: ClientConfig) => IAMClient;
@@ -77,4 +83,9 @@ export interface AwsClients {
   // agent spans land in `aws/spans` for evaluations to read.
   xray(config: ClientConfig): XRayClient;
   applicationSignals(config: ClientConfig): ApplicationSignalsClient;
+}
+
+export interface RegistryAwsClients {
+  registryControl(config: ClientConfig): Promise<AgentRegistryControlClient>;
+  registryData(config: ClientConfig): Promise<AgentRegistryClient>;
 }

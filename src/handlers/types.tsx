@@ -6,6 +6,7 @@ import type { CoreIdentityClient } from "./identity/types.tsx";
 import type { CoreMemoryClient } from "./memory/types.tsx";
 import type { CoreObservabilityClient } from "../core/observability/types.ts";
 import type { CoreRuntimeClient } from "./runtime/types.tsx";
+import type { CoreRegistryClient } from "./registry/types";
 import type { CorePaymentClient } from "./payment/types.tsx";
 import type { Context } from "../router";
 import type { CoreFetch } from "../core/types";
@@ -22,6 +23,7 @@ export interface Core {
   eval: CoreEvalClient;
   observability: CoreObservabilityClient;
   policy: CorePolicyClient;
+  registry: CoreRegistryClient;
   payment: CorePaymentClient;
   projectManager: ProjectManager;
   /** Imports an alias-pinned Bedrock Agent definition into owned runtime code. */

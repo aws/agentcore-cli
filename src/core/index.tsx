@@ -1,3 +1,5 @@
+import type { AgentRegistryClient } from "@aws-sdk/client-agent-registry";
+import type { AgentRegistryControlClient } from "@aws-sdk/client-agent-registry-control";
 import { BedrockAgentCoreControlClient } from "@aws-sdk/client-bedrock-agentcore-control";
 import { BedrockAgentCoreClient } from "@aws-sdk/client-bedrock-agentcore";
 import { IAMClient } from "@aws-sdk/client-iam";
@@ -10,6 +12,8 @@ import { HarnessClient } from "./harness";
 import type { OpenHarnessShell } from "./harnessShell";
 import { IdentityClient } from "./identity";
 import { MemoryClient } from "./memory";
+import { createRegistryControlClient, createRegistryDataClient } from "./factories";
+import { RegistryClient } from "./registry";
 import { PaymentClient } from "./payment";
 import { PolicyClient } from "./policy";
 import { CloudWatchClient, ObservabilityClient } from "./observability/index";
@@ -20,6 +24,8 @@ import type {
   AwsCredentials,
   ClientConfig,
   CoreFetch,
+  CreateRegistryControlClient,
+  CreateRegistryDataClient,
   CreateApplicationSignalsClient,
   CreateCloudFormationClient,
   CreateControlClient,
@@ -39,6 +45,8 @@ export type {
   AwsClients,
   ClientConfig,
   CoreFetch,
+  CreateRegistryControlClient,
+  CreateRegistryDataClient,
   CreateApplicationSignalsClient,
   CreateControlClient,
   CreateCloudFormationClient,
@@ -50,6 +58,8 @@ export type {
 
 type CoreClientConfig = {
   createCloudFormationClient?: CreateCloudFormationClient;
+  createRegistryControlClient?: CreateRegistryControlClient;
+  createRegistryDataClient?: CreateRegistryDataClient;
   createControlClient: CreateControlClient;
   createDataClient: CreateDataClient;
   createIamClient: CreateIamClient;
@@ -71,6 +81,10 @@ type CoreClientConfig = {
 // factories) and exposes feature-scoped sub-clients such as `harness`, keeping the
 // surface modular as more features are added.
 export class CoreClient implements AwsClients {
+  private registryControlClients = new ClientCache<Promise<AgentRegistryControlClient>>();
+  private readonly createRegistryControlClient: CreateRegistryControlClient;
+  private registryDataClients = new ClientCache<Promise<AgentRegistryClient>>();
+  private readonly createRegistryDataClient: CreateRegistryDataClient;
   private controlClients = new ClientCache<BedrockAgentCoreControlClient>();
   private dataClients = new ClientCache<BedrockAgentCoreClient>();
   private iamClients = new ClientCache<IAMClient>();
@@ -95,6 +109,7 @@ export class CoreClient implements AwsClients {
   readonly eval: EvalClient;
   readonly observability: ObservabilityClient;
   readonly policy: PolicyClient;
+  readonly registry: RegistryClient;
   readonly payment: PaymentClient;
 
   readonly projectManager: ProjectManager;
@@ -103,6 +118,9 @@ export class CoreClient implements AwsClients {
   readonly fetch: CoreFetch;
 
   constructor(config: CoreClientConfig) {
+    this.createRegistryControlClient =
+      config.createRegistryControlClient ?? createRegistryControlClient;
+    this.createRegistryDataClient = config.createRegistryDataClient ?? createRegistryDataClient;
     this.createControlClient = config.createControlClient;
     this.createDataClient = config.createDataClient;
     this.createIamClient = config.createIamClient;
@@ -122,6 +140,7 @@ export class CoreClient implements AwsClients {
     );
     this.gateway = new GatewayClient(this, fetch, this.logger.child({ module: "gateway" }));
     this.policy = new PolicyClient(this, this.logger.child({ module: "policy" }));
+    this.registry = new RegistryClient(this);
     this.payment = new PaymentClient(this);
     // EvalClient shares the injected fetch: dataset content is served from a
     // presigned S3 URL, outside the SDK seam the other operations use. The logger
@@ -157,6 +176,14 @@ export class CoreClient implements AwsClients {
         createCloudFormationClient: config.createCloudFormationClient,
         identity: this.identity,
       });
+  }
+
+  registryControl(config: ClientConfig): Promise<AgentRegistryControlClient> {
+    return this.registryControlClients.get(config, this.createRegistryControlClient);
+  }
+
+  registryData(config: ClientConfig): Promise<AgentRegistryClient> {
+    return this.registryDataClients.get(config, this.createRegistryDataClient);
   }
 
   // control returns the control-plane client for `config`, creating and caching it
