@@ -100,11 +100,12 @@ export async function findOtelSitecustomizeDir(
   signal: AbortSignal,
 ): Promise<string | undefined> {
   const output: string[] = [];
-  // uv writes sync progress to stderr, which merges into onOutput, so the path
-  // is printed behind a marker and read from that line rather than the last one.
+  // Subprocess diagnostics merge into onOutput, so read the path behind a marker.
   const script = `import opentelemetry.instrumentation.auto_instrumentation as m, os; print("${SITECUSTOMIZE_MARKER}" + os.path.dirname(m.__file__))`;
   try {
-    await runProcess(["uv", "run", "python", "-c", script], {
+    // Discovery runs on the host before Box starts. Ignore project imports and Python
+    // environment settings, and do not sync dependencies from agent-writable metadata.
+    await runProcess(["uv", "run", "--no-sync", "python", "-I", "-X", "utf8", "-u", "-c", script], {
       cwd: directory,
       env: { ...process.env, ...PYTHON_ENV },
       onOutput: (chunk) => output.push(chunk),
