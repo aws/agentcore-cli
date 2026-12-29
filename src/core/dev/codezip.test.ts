@@ -8,7 +8,7 @@ import type { ProjectRuntime } from "../../projectSchemas/runtime";
 import type { DevEvent, DevServerInput } from "../../handlers/project/dev/types";
 import type { ProcessEvent, ProcessRunner, ProcessStreamer, StreamProcessOptions } from "../../io";
 import { resolveExecutable, runProcess } from "../../io/exec";
-import { CodeZipDevRunner, findOtelSitecustomizeDir } from "./codezip";
+import { CodeZipDevRunner, findOtelSitecustomizeDir, NO_AUTO_INSTRUMENTATION } from "./codezip";
 
 type ProcessCall = {
   command: string[];
@@ -68,6 +68,7 @@ function harness(
     yield* output;
   };
   const fakeRunProcess: ProcessRunner = async (command, options) => {
+    if (command[1] === "sync") return;
     discoverCalls.push(command);
     discoverEnvs.push(options.env);
     if (site.fail) throw new Error("discovery failed");
@@ -241,9 +242,104 @@ describe("CodeZipDevRunner", () => {
 });
 
 describe("CodeZipDevRunner OTEL instrumentation", () => {
+  test("prepares a fresh environment before discovering instrumentation and starting the server", async () => {
+    const root = await projectRoot();
+    const directory = await sitecustomizeDir();
+    const commands: string[][] = [];
+    let synced = false;
+    const runner = new CodeZipDevRunner({
+      runProcess: async (command, options) => {
+        commands.push(command);
+        if (command[1] === "sync") {
+          expect(options.cwd).toBe(join(root, "app", "hello-world"));
+          expect(options.env?.CUSTOM_ENV).toBe("value");
+          synced = true;
+        } else if (synced) {
+          options.onOutput?.(`AGENTCORE_OTEL_SITECUSTOMIZE=${directory}\n`);
+        }
+      },
+      streamProcess: async function* (command, options) {
+        commands.push(command);
+        expect(options.env?.PYTHONPATH).toBe(directory);
+        yield { type: "stdout", line: "server started" };
+      },
+    });
+
+    await collect(runner.run(otelInput(root)));
+
+    expect(commands.map((command) => command.slice(0, 3))).toEqual([
+      ["uv", "sync", "--inexact"],
+      ["uv", "run", "--no-sync"],
+      ["uv", "run", "uvicorn"],
+    ]);
+  });
+
+  test.each([true, false])(
+    "continues after preparation fails when installed instrumentation is %s",
+    async (installed) => {
+      const root = await projectRoot();
+      const directory = installed ? await sitecustomizeDir() : undefined;
+      const calls: ProcessCall[] = [];
+      const runner = new CodeZipDevRunner({
+        runProcess: async (command, options) => {
+          if (command[1] === "sync") throw new Error("cannot prepare the environment");
+          if (directory) options.onOutput?.(`AGENTCORE_OTEL_SITECUSTOMIZE=${directory}\n`);
+        },
+        streamProcess: async function* (command, options) {
+          calls.push({ command, options });
+          yield { type: "stdout", line: "server started" };
+        },
+      });
+
+      const events = await collect(runner.run(otelInput(root)));
+
+      expect(calls[0]?.command).toEqual([
+        "uv",
+        "run",
+        "uvicorn",
+        "main:app",
+        "--reload",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "9000",
+      ]);
+      expect(calls[0]?.options.env?.PYTHONPATH).toBe(directory);
+      expect(events).toContainEqual({ type: "stdout", line: "server started" });
+      expect(
+        events.some(
+          (event) => event.type === "status" && event.message === NO_AUTO_INSTRUMENTATION,
+        ),
+      ).toBe(!installed);
+    },
+  );
+
+  test("cancellation during preparation stops discovery and server startup", async () => {
+    const root = await projectRoot();
+    const controller = new AbortController();
+    const cancelled = new Error("cancelled during preparation");
+    const commands: string[][] = [];
+    const runner = new CodeZipDevRunner({
+      runProcess: async (command) => {
+        commands.push(command);
+        controller.abort(cancelled);
+        throw controller.signal.reason;
+      },
+      streamProcess: async function* (command) {
+        commands.push(command);
+        yield { type: "stdout", line: "server started" };
+      },
+    });
+
+    await expect(
+      collect(runner.run({ ...otelInput(root), signal: controller.signal })),
+    ).rejects.toBe(cancelled);
+    expect(commands).toEqual([["uv", "sync", "--inexact"]]);
+  });
+
   const python = resolveExecutable("python3") ?? resolveExecutable("python");
   test.skipIf(!python || !resolveExecutable("uv"))(
-    "discovers installed instrumentation without executing project imports or syncing dependencies",
+    "isolates discovery and preserves installed instrumentation during CodeZip preparation",
     async () => {
       const root = await projectRoot();
       const directory = join(root, "runtime-é");
@@ -278,8 +374,9 @@ describe("CodeZipDevRunner OTEL instrumentation", () => {
         ],
         { cwd: directory, env, onOutput: (chunk) => output.push(chunk) },
       );
+      const sitePackages = output.join("").trim();
       const installed = join(
-        output.join("").trim(),
+        sitePackages,
         "opentelemetry",
         "instrumentation",
         "auto_instrumentation",
@@ -316,6 +413,50 @@ describe("CodeZipDevRunner OTEL instrumentation", () => {
 
       expect(await findOtelSitecustomizeDir(run, directory, signal)).toBe(installed);
       expect(existsSync(marker)).toBe(false);
+
+      // Model instrumentation installed separately from the project's declared dependencies.
+      const distribution = "agentcore_discovery_test_instrumentation-0.0.0.dist-info";
+      await mkdir(join(sitePackages, distribution));
+      await writeFile(
+        join(sitePackages, distribution, "METADATA"),
+        "Metadata-Version: 2.1\nName: agentcore-discovery-test-instrumentation\nVersion: 0.0.0\n",
+      );
+      await writeFile(
+        join(sitePackages, distribution, "RECORD"),
+        [
+          "opentelemetry/instrumentation/auto_instrumentation/__init__.py,,",
+          "opentelemetry/instrumentation/auto_instrumentation/sitecustomize.py,,",
+          `${distribution}/METADATA,,`,
+          `${distribution}/RECORD,,`,
+          "",
+        ].join("\n"),
+      );
+      await writeFile(
+        join(directory, "pyproject.toml"),
+        '[project]\nname = "discovery-test"\nversion = "0.0.0"\ndependencies = []\n',
+      );
+      await writeFile(join(directory, "main.py"), "");
+      const runner = new CodeZipDevRunner({
+        runProcess: run,
+        streamProcess: async function* (_command, options) {
+          expect(options.env?.PYTHONPATH).toBe(`${installed}${delimiter}${directory}`);
+          yield { type: "stdout", line: "server started" };
+        },
+      });
+      const devInput = otelInput(root, { PYTHONPATH: directory });
+      const events = await collect(
+        runner.run({
+          ...devInput,
+          runtime: runtime({ codeLocation: relative(root, directory) }),
+        }),
+      );
+      expect(events).toContainEqual({ type: "stdout", line: "server started" });
+      expect(existsSync(join(installed, "sitecustomize.py"))).toBe(true);
+      expect(existsSync(marker)).toBe(false);
+
+      // An exact sync would remove this distribution, proving the preservation check is effective.
+      await run(["uv", "sync"], { cwd: directory, signal });
+      expect(existsSync(join(installed, "sitecustomize.py"))).toBe(false);
     },
     15_000,
   );

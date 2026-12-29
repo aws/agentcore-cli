@@ -65,6 +65,18 @@ export class CodeZipDevRunner implements DevRunner {
     yield { type: "status", message: "Starting development server" };
     const serverProcess = commandForRuntime(devEntrypoint, directory, input);
     if (devEntrypoint.endsWith(".py") && input.env?.OTEL_EXPORTER_OTLP_ENDPOINT) {
+      // CodeZip runs project code on the host; prepare its venv before the isolated lookup.
+      // Box requires an existing venv and must never sync agent-writable metadata here.
+      try {
+        await this.runProcess(["uv", "sync", "--inexact"], {
+          cwd: directory,
+          env: serverProcess.options.env,
+          signal: input.signal,
+        });
+      } catch {
+        // Optional tracing preparation must not prevent startup with an existing environment.
+        input.signal.throwIfAborted();
+      }
       const sitecustomizeDir = await findOtelSitecustomizeDir(
         this.runProcess,
         directory,
