@@ -438,7 +438,7 @@ describe("BoxDevRunner", () => {
   });
 
   test("sends the agent's traces and box's records to dev's collector, from a dev-time profile", async () => {
-    const { projectRoot, calls, runner, sitecustomizeDir } = await scene(true, true, {
+    const { projectRoot, calls, runner, sitecustomizeDir, found } = await scene(true, true, {
       sitecustomize: true,
     });
     await writeFile(
@@ -452,6 +452,17 @@ describe("BoxDevRunner", () => {
 
     const events = await collect(runner.run(input(projectRoot)));
 
+    expect(found[0]?.slice(0, 9)).toEqual([
+      "uv",
+      "run",
+      "--no-sync",
+      "python",
+      "-I",
+      "-X",
+      "utf8",
+      "-u",
+      "-c",
+    ]);
     expect(calls.map(({ command }) => command)).toEqual([
       ["box", "run", "../../agentcore/.cli/box-dev/agent/profile.toml", "--no-banner"],
     ]);
