@@ -2,6 +2,7 @@ import { realpathSync } from "node:fs";
 import { join, posix } from "node:path";
 import { partition } from "@aws-sdk/util-endpoints";
 import semver from "semver";
+import { parse as parseToml } from "smol-toml";
 import { callsBedrockModel } from "../../../handlers/project/shortcuts";
 import type { ScaffoldRuntimeInput } from "../../../handlers/project/types";
 import { buildsImage } from "../../../projectSchemas/constants";
@@ -170,6 +171,47 @@ export function boxIngressPort(protocol: Protocol | undefined): number {
 /** The port the boxed agent's server listens on inside the box, one above its ingress port. */
 export function boxWorkloadPort(protocol: Protocol | undefined): number {
   return boxIngressPort(protocol) + 1;
+}
+
+export type BoxPorts = { readonly ingress: number; readonly workload?: number };
+
+const MAX_BOX_PORT_PAIRS = 50;
+
+export function boxProfilePorts(profile: string | Record<string, unknown>): BoxPorts | undefined {
+  let table: Record<string, unknown>;
+  try {
+    table = typeof profile === "string" ? parseToml(profile) : profile;
+  } catch {
+    return undefined;
+  }
+  const agent = table.agent;
+  if (typeof agent !== "object" || agent === null) return undefined;
+  const ingress = (agent as Record<string, unknown>).ingress;
+  const first: unknown = Array.isArray(ingress) ? ingress[0] : ingress;
+  if (typeof first !== "object" || first === null) return undefined;
+  const { listen, workload_port: workload } = first as Record<string, unknown>;
+  const port = typeof listen === "string" ? /:(\d+)$/.exec(listen)?.[1] : undefined;
+  if (port === undefined) return undefined;
+  return { ingress: Number(port), ...(typeof workload === "number" && { workload }) };
+}
+
+export function boxTemplateIngressPort(
+  profile: string | Record<string, unknown>,
+): number | undefined {
+  const ports = boxProfilePorts(profile);
+  return ports !== undefined && ports.workload === ports.ingress + 1 ? ports.ingress : undefined;
+}
+
+export function freeBoxIngressPort(
+  protocol: Protocol | undefined,
+  taken: ReadonlySet<number>,
+): number {
+  const first = boxIngressPort(protocol);
+  for (let pair = 0; pair < MAX_BOX_PORT_PAIRS; pair++) {
+    const port = first + pair * 2;
+    if (!taken.has(port) && !taken.has(port + 1)) return port;
+  }
+  return first;
 }
 
 /** The box folder at the project root that holds every agent's profiles. */
@@ -503,8 +545,15 @@ type Runner = {
 };
 
 /** A CodeZip agent: its code and venv are in the project's app/<runtime> folder. */
-function codeZipRunner(protocol: Protocol, appDir: string, workloadPort: number): Runner {
-  const { command, env } = serve(protocol, appDir, workloadPort, true);
+function codeZipRunner(protocol: Protocol, appDir: string, ingressPort: number): Runner {
+  const { command, env } = serve(
+    protocol,
+    appDir,
+    ingressPort + 1,
+    true,
+    undefined,
+    `http://localhost:${ingressPort}/`,
+  );
   // Create runs `uv sync` with boxUvSyncEnv, so the venv links to a Python in this folder.
   // Optional, so a venv rebuilt on another Python still starts; that Python then needs its own grant.
   const uvPython = optionalGrant(UV_PYTHON_INSTALL_DIR);
@@ -568,6 +617,7 @@ export function renderBoxProfile(
   projectName: string,
   runtime: ScaffoldRuntimeInput,
   region: string,
+  codeZipIngressPort?: number,
 ) {
   if (!hasBoxProfile(runtime)) return undefined;
 
@@ -577,9 +627,11 @@ export function renderBoxProfile(
   // agentcore/cdk, which run outside the box.
   const codeFolder = `app/${runtime.runtimeName}`;
   const appDir = "${{ workspace }}";
-  const ingressPort = boxIngressPort(protocol);
-  const workloadPort = boxWorkloadPort(protocol);
   const container = isBoxedContainer(runtime);
+  const ingressPort = container
+    ? boxIngressPort(protocol)
+    : (codeZipIngressPort ?? boxIngressPort(protocol));
+  const workloadPort = ingressPort + 1;
   // The image's agent reads /app and writes nothing there. Build resolves the profile on the host,
   // where the image's /app/.venv does not exist, so a write grant would leave its Python unprotected
   // and box would refuse the profile. A CodeZip agent writes in the folder box starts in.
@@ -588,7 +640,7 @@ export function renderBoxProfile(
     : '# The agent, and the tools its packs add, can read and write the folder box starts in.\n[project]\naccess = "write"\n';
   const runner = container
     ? containerRunner(workloadPort, true)
-    : codeZipRunner(protocol, appDir, workloadPort);
+    : codeZipRunner(protocol, appDir, ingressPort);
   // In an image, the port is reached on the machine's own address.
   const listenHost = container ? "0.0.0.0" : "127.0.0.1";
   const bedrock = writesBedrockRoute(runtime);

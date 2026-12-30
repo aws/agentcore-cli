@@ -36,6 +36,7 @@ import {
 import { describeEntry, describeRule, ruleOrigin } from "./places";
 import { placeOf, type ParsedPolicy } from "./policyParser";
 import { runtimeProfileContext } from "../runtimeProfile/context";
+import { boxTemplateIngressPort } from "../templates/boxProfile";
 import { deriveRuntimeProfile } from "../runtimeProfile/derive";
 import { defaultTracesTelemetry, runtimeProfileHeader } from "../runtimeProfile/rules/additions";
 import type { TomlTable } from "../runtimeProfile/types";
@@ -273,6 +274,7 @@ export function buildBoxNetwork(
           .map(({ id }) => id),
       ),
       places: source.places,
+      codeZipIngressPort: boxTemplateIngressPort(source.table),
     });
   const derived = source && context && deriveRuntimeProfile(source.table, context);
   failures.push(
