@@ -18,6 +18,12 @@ describe("Markdown", () => {
     expect(renderMarkdown("an **unclosed bold")).toBe("an **unclosed bold");
   });
 
+  test("keeps a pair of spaced asterisks as literal text", () => {
+    expect(renderMarkdown("2 * 3 * 4 = 24")).toBe("2 * 3 * 4 = 24");
+    expect(renderMarkdown("a ** b ** c")).toBe("a ** b ** c");
+    expect(renderMarkdown("**total**: 2 * 3 * 4 = *24*")).toBe("total: 2 * 3 * 4 = 24");
+  });
+
   test("still renders closed spans without their markers", () => {
     expect(renderMarkdown("**bold**, *italic*, `code` and [docs](https://example.com)")).toBe(
       "bold, italic, code and docs (https://example.com)",
