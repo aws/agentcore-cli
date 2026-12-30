@@ -31,6 +31,10 @@ export type CreatePaymentCredentialProviderInput = CreatePaymentCredentialProvid
 export type UpdatePaymentCredentialProviderInput = UpdatePaymentCredentialProviderRequest;
 
 export interface CoreIdentityClient {
+  listTagsForResource(
+    resourceArn: string,
+    options: CoreOptions,
+  ): Promise<Record<string, string> | undefined>;
   createApiKeyCredentialProvider(
     input: CreateApiKeyCredentialProviderInput,
     options: CoreOptions,

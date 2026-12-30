@@ -1412,6 +1412,10 @@ type TestCoreClientOptions = {
 };
 
 export class TestIdentityClient implements CoreIdentityClient {
+  async listTagsForResource(): Promise<Record<string, string>> {
+    throw new Error("Unexpected listTagsForResource call");
+  }
+
   readonly calls: RecordedCall[] = [];
 
   private getApiKeyResponse: GetApiKeyCredentialProviderResponse = DEFAULT_GET_API_KEY_RESPONSE;

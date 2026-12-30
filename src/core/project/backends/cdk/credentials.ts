@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import {
   ResourceNotFoundException,
@@ -143,6 +143,7 @@ const DELETE_COMMANDS: Record<CredentialType, string> = {
  */
 export type CredentialProviderCalls = Pick<
   CoreIdentityClient,
+  | "listTagsForResource"
   | "getApiKeyCredentialProvider"
   | "createApiKeyCredentialProvider"
   | "updateApiKeyCredentialProvider"
@@ -375,6 +376,7 @@ export function createCredentialProvisioner(
       });
     }
 
+    const deployId = randomUUID();
     const provisioned: DeployedCredentials = {};
     // Providers this deploy brought into existence, so a later failure can undo them
     // rather than leaving one behind that nothing records.
@@ -391,46 +393,54 @@ export function createCredentialProvisioner(
         // it. A create that never reached the service leaves nothing to delete, which
         // rollback treats as already gone.
         if (provision.kind === "create") created.push({ credential, provider });
-        provisioned[credential.name] = await provision.write();
+        provisioned[credential.name] = await provision.write(deployId);
       }
     } catch (error) {
-      yield* rollback(identity, created, options);
+      yield* rollback(identity, created, deployId, options);
       throw error;
     }
     return provisioned;
   };
 }
 
-/**
- * Deletes the providers a failed deploy created, newest first. A provider that
- * already existed is left alone — this deploy only updated its secret, and undoing
- * that would need the value it held before.
- *
- * A deletion that fails is reported rather than thrown: the error that started the
- * rollback is the one the user needs to see. A provider that is not there was never
- * created — the create is recorded before the call it describes, so that the reverse
- * mistake, forgetting one that was created, cannot happen.
- */
+const DEPLOY_TAG = "agentcore:deploy-id";
+
+// A failed create can mean the response was lost or another deploy took the name.
+// Look up the current owner even when the original response contained no ARN.
 async function* rollback(
-  identity: ProviderDeletes,
+  identity: CredentialProviderCalls,
   created: NamedCredential[],
+  deployId: string,
   options: CoreOptions,
 ): AsyncGenerator<ProjectEvent, void> {
   for (const { credential, provider } of [...created].reverse()) {
-    yield {
-      type: "step",
-      message: `removing credential provider '${provider}' this deploy created`,
-    };
     try {
-      await deleteProvider(identity, credential.authorizerType, provider, options);
+      const kind = credential.authorizerType;
+      const current =
+        kind === "ApiKeyCredentialProvider"
+          ? await identity.getApiKeyCredentialProvider(provider, options)
+          : kind === "OAuthCredentialProvider"
+            ? await identity.getOauth2CredentialProvider(provider, options)
+            : await identity.getPaymentCredentialProvider(provider, options);
+      const arn = current.credentialProviderArn;
+      const tags = arn ? await identity.listTagsForResource(arn, options) : undefined;
+      if (tags?.[DEPLOY_TAG] !== deployId) {
+        yield {
+          type: "step",
+          message: `Skipped removal of credential provider '${provider}': could not verify this deploy's ownership.`,
+        };
+        continue;
+      }
+      await deleteProvider(identity, kind, provider, options);
+      yield {
+        type: "step",
+        message: `Removed credential provider '${provider}' created by this deploy.`,
+      };
     } catch (error) {
       if (error instanceof ResourceNotFoundException) continue;
       yield {
         type: "step",
-        message:
-          `Could not remove credential provider '${provider}': ` +
-          `${(error as Error).message}. It exists in AWS but is not recorded, so the next ` +
-          `deploy of this target will adopt it.`,
+        message: `Could not remove credential provider '${provider}': ${(error as Error).message}. Check ownership before the next deploy.`,
       };
     }
   }
@@ -459,7 +469,7 @@ function deleteProvider(
  */
 type Provision =
   | { reuse: DeployedCredential }
-  | { kind: "create" | "update"; write: () => Promise<DeployedCredential> };
+  | { kind: "create" | "update"; write: (deployId: string) => Promise<DeployedCredential> };
 
 function resolveCredential(
   identity: CredentialProviderCalls,
@@ -514,8 +524,14 @@ async function resolveApiKey(
   }
   return {
     kind: "create",
-    write: async () =>
-      apiKeyProvision(provider, await identity.createApiKeyCredentialProvider(input, options)),
+    write: async (deployId) =>
+      apiKeyProvision(
+        provider,
+        await identity.createApiKeyCredentialProvider(
+          { ...input, tags: { [DEPLOY_TAG]: deployId } },
+          options,
+        ),
+      ),
   };
 }
 
@@ -567,8 +583,14 @@ async function resolveOauth2(
   }
   return {
     kind: "create",
-    write: async () =>
-      oauth2Provision(provider, await identity.createOauth2CredentialProvider(input, options)),
+    write: async (deployId) =>
+      oauth2Provision(
+        provider,
+        await identity.createOauth2CredentialProvider(
+          { ...input, tags: { [DEPLOY_TAG]: deployId } },
+          options,
+        ),
+      ),
   };
 }
 
@@ -628,8 +650,14 @@ async function resolvePayment(
   }
   return {
     kind: "create",
-    write: async () =>
-      paymentProvision(provider, await identity.createPaymentCredentialProvider(input, options)),
+    write: async (deployId) =>
+      paymentProvision(
+        provider,
+        await identity.createPaymentCredentialProvider(
+          { ...input, tags: { [DEPLOY_TAG]: deployId } },
+          options,
+        ),
+      ),
   };
 }
 

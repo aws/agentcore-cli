@@ -169,6 +169,7 @@ function account(
     return found;
   };
 
+  const tagsByArn = new Map<string, Record<string, string>>();
   const write = (
     kind: ProviderKind,
     name: string,
@@ -196,15 +197,18 @@ function account(
         });
       }
     }
-    const arns =
-      behavior.writeReturns ??
-      ({
-        credentialProviderArn: `arn:${kind}:${name}`,
-        clientSecretArn: `arn:secret:${name}`,
-      } satisfies DeployedCredential);
+    const arns = {
+      credentialProviderArn: `arn:${kind}:${name}`,
+      clientSecretArn: `arn:secret:${name}`,
+    } satisfies DeployedCredential;
+    if (operation === "created") {
+      const { tags, ...fields } = config as { tags?: Record<string, string> };
+      if (tags) tagsByArn.set(arns.credentialProviderArn, tags);
+      config = fields;
+    }
     const stored: StoredProvider = { ...arns, config, operation };
     providers.set(name, stored);
-    return stored;
+    return behavior.writeReturns ?? stored;
   };
 
   const remove = (kind: ProviderKind, name: string, options: CoreOptions) => {
@@ -274,6 +278,10 @@ function account(
   };
 
   const client: CredentialProviderCalls = {
+    async listTagsForResource(arn, options) {
+      optionsSeen.push(options);
+      return tagsByArn.get(arn);
+    },
     async getApiKeyCredentialProvider(name, options) {
       return asApiKey(lookup(name, options));
     },
@@ -985,6 +993,67 @@ describe("createCredentialProvisioner rollback", () => {
   const BOTH_SECRETS =
     "AGENTCORE_CREDENTIAL_OPENAI_KEY='sk-live'\n" + "AGENTCORE_CREDENTIAL_OTHER_KEY='sk-other'\n";
 
+  test("keeps a same-name provider created by another deploy after the lookup", async () => {
+    const subject = account({});
+    const create = subject.client.createApiKeyCredentialProvider;
+    subject.client.createApiKeyCredentialProvider = async (input, options) => {
+      await create({ ...input, tags: { "agentcore:deploy-id": "another-deploy" } }, options);
+      throw new Error("create response lost");
+    };
+    const input = await project([API_KEY], BOTH_SECRETS);
+    const { error } = await runFailing(subject.provision, input);
+    expect(error.message).toBe("create response lost");
+    expect(subject.deleted).toEqual([]);
+    expect(subject.contents()[OPENAI_PROVIDER]).toBeDefined();
+  });
+
+  test("removes its own provider when the create response is lost", async () => {
+    const subject = account({});
+    const create = subject.client.createApiKeyCredentialProvider;
+    subject.client.createApiKeyCredentialProvider = async (input, options) => {
+      await create(input, options);
+      throw new Error("create response lost");
+    };
+    const input = await project([API_KEY], BOTH_SECRETS);
+    const { error } = await runFailing(subject.provision, input);
+    expect(error.message).toBe("create response lost");
+    expect(subject.deleted).toEqual([{ kind: "apikey", name: OPENAI_PROVIDER }]);
+  });
+
+  for (const reason of ["missing tag", "access denied"]) {
+    test(`skips deletion and preserves the original failure on ${reason}`, async () => {
+      const subject = account({}, { createFailsFor: OTHER_PROVIDER });
+      subject.client.listTagsForResource = async () => {
+        if (reason === "access denied") throw new Error(reason);
+        return {};
+      };
+      const input = await project(TWO_KEYS, BOTH_SECRETS);
+      const { error, events } = await runFailing(subject.provision, input);
+      expect(error.message).toBe(`create ${OTHER_PROVIDER} failed`);
+      expect(subject.deleted).toEqual([]);
+      expect(subject.contents()[OPENAI_PROVIDER]).toBeDefined();
+      expect(stepMessages(events).at(-1)).toContain(OPENAI_PROVIDER);
+    });
+  }
+
+  test("uses a different ownership tag for each provisioning run", async () => {
+    const ids = new Set<string>();
+    for (const name of ["first", "second"]) {
+      const subject = account();
+      const create = subject.client.createApiKeyCredentialProvider;
+      subject.client.createApiKeyCredentialProvider = async (input, options) => {
+        const id = input.tags?.["agentcore:deploy-id"];
+        if (id) ids.add(id);
+        return create(input, options);
+      };
+      await run(
+        subject.provision,
+        await project([API_KEY], `AGENTCORE_CREDENTIAL_OPENAI_KEY=${name}`),
+      );
+    }
+    expect(ids.size).toBe(2);
+  });
+
   test("deletes what it created when a later provider fails", async () => {
     const subject = account({}, { createFailsFor: OTHER_PROVIDER });
     const input = await project(TWO_KEYS, BOTH_SECRETS);
@@ -1054,9 +1123,6 @@ describe("createCredentialProvisioner rollback", () => {
 
     expect(error.message).toBe(`create ${OTHER_PROVIDER} failed`);
     const messages = stepMessages(events);
-    expect(messages).toContain(
-      `removing credential provider '${OPENAI_PROVIDER}' this deploy created`,
-    );
     expect(messages[messages.length - 1]).toMatch(
       new RegExp(
         `Could not remove credential provider '${OPENAI_PROVIDER}'.*access denied.*next deploy`,

@@ -1,5 +1,6 @@
 import {
   CreateApiKeyCredentialProviderCommand,
+  ListTagsForResourceCommand,
   CreateOauth2CredentialProviderCommand,
   CreatePaymentCredentialProviderCommand,
   DeleteApiKeyCredentialProviderCommand,
@@ -46,6 +47,13 @@ export class IdentityClient implements CoreIdentityClient {
   // Narrowed to `control` so any holder of a cached control client satisfies it;
   // CoreClient passes itself.
   constructor(private readonly clients: Pick<AwsClients, "control">) {}
+
+  async listTagsForResource(resourceArn: string, options: CoreOptions) {
+    const result = await this.clients
+      .control(toClientConfig(options))
+      .send(new ListTagsForResourceCommand({ resourceArn }));
+    return result.tags;
+  }
 
   async createApiKeyCredentialProvider(
     input: CreateApiKeyCredentialProviderInput,

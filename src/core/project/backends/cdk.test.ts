@@ -58,6 +58,7 @@ function unusedIdentity(): CredentialProviderCalls {
     throw new Error(`unexpected Identity call: ${call}`);
   };
   return {
+    listTagsForResource: unexpected("listTagsForResource"),
     getApiKeyCredentialProvider: unexpected("getApiKeyCredentialProvider"),
     createApiKeyCredentialProvider: unexpected("createApiKeyCredentialProvider"),
     updateApiKeyCredentialProvider: unexpected("updateApiKeyCredentialProvider"),
