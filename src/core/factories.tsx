@@ -7,6 +7,8 @@ import { XRayClient } from "@aws-sdk/client-xray";
 import { ApplicationSignalsClient } from "@aws-sdk/client-application-signals";
 import { SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import type {
+  CreateRegistryControlClient,
+  CreateRegistryDataClient,
   CreateApplicationSignalsClient,
   CreateCloudFormationClient,
   CreateControlClient,
@@ -21,6 +23,16 @@ import type {
 // into CoreClient at the app edge (src/index.ts). They live here — rather than
 // inline in index.ts — so tests (the record/replay fixture layer) can reuse the
 // exact same construction when talking to the live APIs in record mode.
+
+export const createRegistryControlClient: CreateRegistryControlClient = async (config) => {
+  const { AgentRegistryControlClient } = await import("@aws-sdk/client-agent-registry-control");
+  return new AgentRegistryControlClient(config);
+};
+
+export const createRegistryDataClient: CreateRegistryDataClient = async (config) => {
+  const { AgentRegistryClient } = await import("@aws-sdk/client-agent-registry");
+  return new AgentRegistryClient(config);
+};
 
 export const createControlClient: CreateControlClient = (config) =>
   new BedrockAgentCoreControlClient({ ...config });

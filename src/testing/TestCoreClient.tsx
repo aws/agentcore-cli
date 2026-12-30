@@ -2770,6 +2770,14 @@ export class TestPolicyClient implements CorePolicyClient {
 export class TestCoreClient implements Core {
   readonly harness = new TestHarnessClient();
   readonly identity = new TestIdentityClient();
+  readonly registry: Core["registry"] = {
+    create: unexpectedRegistryCall,
+    add: unexpectedRegistryCall,
+    submit: unexpectedRegistryCall,
+    approve: unexpectedRegistryCall,
+    list: unexpectedRegistryCall,
+    search: unexpectedRegistryCall,
+  };
   readonly payment = new TestPaymentClient();
   readonly memory = new TestMemoryClient();
   readonly runtime = new TestRuntimeClient();
@@ -2836,4 +2844,8 @@ export class TestCoreClient implements Core {
       boxProfileResolver: options?.boxProfileResolver ?? new FakeBoxProfileResolver(),
     });
   }
+}
+
+async function unexpectedRegistryCall(): Promise<never> {
+  throw new Error("TestCoreClient.registry is not configured");
 }

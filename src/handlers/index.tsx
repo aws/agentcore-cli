@@ -2,6 +2,7 @@ import { Router } from "../router";
 import { createEvalHandler } from "./eval/index.tsx";
 import { createFeedbackHandler } from "./feedback/index.tsx";
 import { createGatewayHandler } from "./gateway/index.tsx";
+import { createRegistryHandler } from "./registry";
 import { createHarnessHandler } from "./harness/index.tsx";
 import { createIdentityHandler } from "./identity/index.tsx";
 import { createMemoryHandler } from "./memory/index.tsx";
@@ -108,6 +109,7 @@ export function createRootHandler(core: Core, config: RootHandlerConfig): Router
   root.handler(createMemoryHandler(core, io));
   root.handler(createEvalHandler(core, io));
   root.handler(createPaymentHandler(core, io));
+  root.handler(createRegistryHandler(core, io));
 
   root.helpSection("settings");
   root.handler(createFeedbackHandler(core, io));

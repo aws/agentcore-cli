@@ -1,3 +1,5 @@
+import type { AgentRegistryClient } from "@aws-sdk/client-agent-registry";
+import type { AgentRegistryControlClient } from "@aws-sdk/client-agent-registry-control";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect } from "bun:test";
@@ -10,6 +12,8 @@ import type { XRayClient } from "@aws-sdk/client-xray";
 import type { ApplicationSignalsClient } from "@aws-sdk/client-application-signals";
 import type {
   ClientConfig,
+  CreateRegistryControlClient,
+  CreateRegistryDataClient,
   CreateApplicationSignalsClient,
   CreateCloudFormationClient,
   CreateControlClient,
@@ -20,6 +24,8 @@ import type {
   CoreFetch,
 } from "../core/types";
 import {
+  createRegistryControlClient,
+  createRegistryDataClient,
   createApplicationSignalsClient,
   createCloudFormationClient,
   createControlClient,
@@ -239,6 +245,8 @@ function makeRecordingSend<C extends { send: (command: any) => Promise<any> }>(
 // clients only implement `.send()`, which is all CoreClient uses.
 export function fixtureFactories(dir: string): {
   createCloudFormationClient: CreateCloudFormationClient;
+  createRegistryControlClient: CreateRegistryControlClient;
+  createRegistryDataClient: CreateRegistryDataClient;
   createControlClient: CreateControlClient;
   createDataClient: CreateDataClient;
   createIamClient: CreateIamClient;
@@ -253,6 +261,14 @@ export function fixtureFactories(dir: string): {
         send: makeRecordingSend(real, dir),
       } as unknown as CloudFormationClient;
     },
+    createRegistryControlClient: async (config) =>
+      ({
+        send: makeRecordingSend(await createRegistryControlClient(config), dir),
+      }) as unknown as AgentRegistryControlClient,
+    createRegistryDataClient: async (config) =>
+      ({
+        send: makeRecordingSend(await createRegistryDataClient(config), dir),
+      }) as unknown as AgentRegistryClient,
     createControlClient: (config: ClientConfig) => {
       // The real client is only constructed to satisfy record mode; in replay
       // mode its `.send()` is never reached.

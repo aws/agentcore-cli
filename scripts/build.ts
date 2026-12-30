@@ -27,7 +27,14 @@ const ASSET_NAMING = "agentcore-assets/[dir]/[name].[ext]";
 //
 // @aws-cdk/cloudformation-diff (migrate's replacement check) is external for the
 // same reason: it loads its resource database from a file inside its package.
-const EXTERNAL = ["@aws-cdk/toolkit-lib", "@napi-rs/keyring", "@aws-cdk/cloudformation-diff"];
+const EXTERNAL = [
+  "@aws-cdk/toolkit-lib",
+  "@napi-rs/keyring",
+  "@aws-cdk/cloudformation-diff",
+  // Keep on-demand Registry SDKs out of main.js. Standalone binaries still embed both.
+  "@aws-sdk/client-agent-registry",
+  "@aws-sdk/client-agent-registry-control",
+];
 
 const BOOTSTRAP_TEMPLATE = ["lib", "api", "bootstrap", "bootstrap-template.yaml"];
 

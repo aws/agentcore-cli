@@ -68,6 +68,8 @@
   "dependencies": {
     "@aws-cdk/cloudformation-diff": "2.187.4",
     "@aws-cdk/toolkit-lib": "1.38.2",
+    "@aws-sdk/client-agent-registry": "3.1181.0",
+    "@aws-sdk/client-agent-registry-control": "3.1181.0",
     "@aws-sdk/client-application-signals": "^3.1092.0",
     "@aws-sdk/client-bedrock-agent": "^3.1092.0",
     "@aws-sdk/client-bedrock-agentcore": "^3.1181.0",

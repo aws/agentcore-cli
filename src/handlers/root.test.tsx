@@ -23,7 +23,16 @@ const WORKFLOW_ORDER = [
   "remove",
   "build",
 ];
-const RESOURCES_ORDER = ["harness", "runtime", "gateway", "identity", "memory", "eval", "payment"];
+const RESOURCES_ORDER = [
+  "harness",
+  "runtime",
+  "gateway",
+  "identity",
+  "memory",
+  "eval",
+  "payment",
+  "registry",
+];
 const SETTINGS_ORDER = ["feedback", "config", "update"];
 
 // helpCommandNames reads the command names under one command group.

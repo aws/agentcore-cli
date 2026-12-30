@@ -141,6 +141,7 @@ from the project and deploy each affected target.
 | `dev`, `build`, `deploy`, `status`                               | Run locally, build, deploy, and check what is deployed                                         |
 | `invoke`, `logs`, `traces`                                       | Talk to deployed agents and inspect their logs and traces                                      |
 | `runtime`, `harness`, `gateway`, `memory`, `identity`, `payment` | Inspect and manage deployed resources, with or without a project                               |
+| [`registry`](docs/registry.md)                                   | Create registries, submit and approve records, and search for agents, tools and skills         |
 | `eval`                                                           | Evaluate agents, manage datasets and configurations, and run experiments                       |
 | `feedback`, `config`, `update`                                   | Send feedback, read and write CLI settings, update the CLI                                     |
 
