@@ -321,9 +321,9 @@ profile that names a pack `box/<name>` fails: box refuses it and names the `@box
     `OTEL_RESOURCE_ATTRIBUTES`. Where a variable is not set, for example in a local run, the agent
     gets the default, which is the value that the Runtime sets: `aws_distro`, `aws_configurator`,
     `true`, `/ping`, and `service.name=<runtime>`. The
-    pack sets fixed values for `OTEL_TRACES_EXPORTER` and `OTEL_LOGS_EXPORTER` (`otlp`), and for
-    `OTEL_METRICS_EXPORTER` (`none`), because the receiver of box takes only spans and logs. When
-    your `[agent.env]` sets one of these variables, box uses your value. The pack sets no
+    pack sets fixed values for `OTEL_TRACES_EXPORTER`, `OTEL_LOGS_EXPORTER`, and
+    `OTEL_METRICS_EXPORTER` (`otlp`), so the agent sends its spans, logs, and metrics to the receiver
+    of box. When your `[agent.env]` sets one of these variables, box uses your value. The pack sets no
     `OTEL_EXPORTER_OTLP_*` variable, because box sets each one;
   - each other gateway of the project that gets an `egress-gateway-<name>` target gets
     `[mcp.<gateway>]`, through that target, to the host that `@box/agentcore` reads from
@@ -361,6 +361,23 @@ profile that names a pack `box/<name>` fails: box refuses it and names the `@box
   send the spans to a different target, add a `cloudwatch_traces` target to the local profile. To
   send no spans, set `instrumentation.enableOtel` to `false` in `agentcore.json`. When `enableOtel`
   is on and the agent does not start with `opentelemetry-instrument`, build gives a warning.
+
+  **The default metrics target.** With `enableOtel` on and no target with a key that sends to the
+  CloudWatch metrics endpoint, the Runtime profile gets `[telemetry.agentcore_metrics]`, or
+  `[telemetry.agentcore_metrics_default]` when a target has the name `agentcore_metrics`. A target of
+  yours to that endpoint replaces it only with an `env://` or `secret://` key, which CloudWatch
+  accepts as a bearer token. A target with no key cannot authenticate, so build keeps the default
+  target and warns. The default target is an `otlp` target with `accepts = ["metrics"]`: box sends
+  the metrics of the agent, such as token use, model call time, and the Strands event loop, to
+  `https://monitoring.<region of the Runtime>.<DNS suffix>/v1/metrics`, and signs them with the
+  execution role. Box adds `/v1/metrics` itself. CloudWatch keeps them as OpenTelemetry metrics, which
+  you query with PromQL in CloudWatch Query Studio. They are not in the `bedrock-agentcore`
+  namespace, where an agent outside a box writes its metrics as EMF records. CloudWatch charges for
+  the metrics. Build gives the execution role `cloudwatch:PutMetricData` in
+  `agentcore/box-telemetry-policy-<runtime>.json`. A PRIVATE_VPC runtime reaches the endpoint
+  through the `monitoring` interface endpoint of its VPC. To send no metrics, set
+  `instrumentation.enableOtel` to `false`, or set `DISABLE_ADOT_OBSERVABILITY` to `"true"`. A
+  failed send shows no error unless `STRANDS_BOX_TELEMETRY_DEBUG` is `"1"`.
 
   Build stops, and names the key and its line, for a value that cannot work on the Runtime: a
   required grant or a command path in the project outside the code folder, in the venv, or in a home
@@ -585,7 +602,9 @@ With `instrumentation.enableOtel` on, box also sends the spans of the agent and 
 X-Ray, through the target `[telemetry.agentcore_traces]`. Build gives the execution role the X-Ray
 grant for it. "The default X-Ray target" in step 4 gives the rules. With box 0.3.2 or later, the
 spans go to the stream `spans` of the runtime's own log group. With an older box, CloudWatch
-Transaction Search keeps them in the log group `aws/spans`.
+Transaction Search keeps them in the log group `aws/spans`. Box also sends the metrics of the agent
+to the CloudWatch metrics endpoint, through the target `[telemetry.agentcore_metrics]`. "The default
+metrics target" in step 4 gives the rules.
 
 The CLI and the L3 constructs make no log group for box. The role that the CDK makes for the runtime
 can write to the log group of the Runtime, thus build adds no grant for it. A runtime that names an
@@ -656,8 +675,9 @@ To replace the default target with a log group that you make:
    AgentCore Runtime, box signs this target with the execution role. Build also writes one policy
    file for each box runtime, `agentcore/box-telemetry-policy-<runtime>.json`, here
    `box-telemetry-policy-agent.json`. It adds the file to the `additionalPolicies` of that runtime.
-   The file gives the role `logs:PutLogEvents` on the stream of each `cloudwatch_logs` target, and
-   `xray:PutSpans` and `xray:PutTraceSegments` for a `cloudwatch_traces` target.
+   The file gives the role `logs:PutLogEvents` on the stream of each `cloudwatch_logs` target,
+   `xray:PutSpans` and `xray:PutTraceSegments` for a `cloudwatch_traces` target, and
+   `cloudwatch:PutMetricData` for the default metrics target.
 
 4. Invoke the agent, then read the records:
 

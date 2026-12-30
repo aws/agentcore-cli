@@ -36,6 +36,7 @@ export function boxTelemetryPolicy(
     ),
   ];
   const traces = telemetry.some(({ kind }) => kind === "cloudwatch_traces");
+  const metrics = telemetry.some(({ kind }) => kind === "cloudwatch_metrics");
   const statements = [
     ...(streams.length > 0
       ? [
@@ -53,6 +54,16 @@ export function boxTelemetryPolicy(
             Sid: "BoxTelemetryToXRay",
             Effect: "Allow",
             Action: ["xray:PutSpans", "xray:PutTraceSegments"],
+            Resource: "*",
+          },
+        ]
+      : []),
+    ...(metrics
+      ? [
+          {
+            Sid: "BoxTelemetryToCloudWatchMetrics",
+            Effect: "Allow",
+            Action: ["cloudwatch:PutMetricData"],
             Resource: "*",
           },
         ]
