@@ -160,6 +160,7 @@ import {
   type PassthroughGatewayCheck,
 } from "./backends/cdk/compatibility";
 import {
+  boxGatewayTargetNotice,
   gatewayList,
   gatewayNotices,
   httpTargetsNotice,
@@ -1255,6 +1256,18 @@ export class FsProjectManager implements ProjectManager {
       const notice =
         parent && http && hasBoxedRuntime(newProjectSpec) ? httpTargetsNotice(parent) : undefined;
       if (notice) yield { type: "warning", message: notice };
+      const owner = newProjectSpec.runtimes.find(({ name }) => name === parent?.boundRuntime);
+      if (parent && owner && runtimeRunsInBox(newProjectSpec, owner)) {
+        yield {
+          type: "warning",
+          message: boxGatewayTargetNotice(
+            parent.name,
+            owner.name,
+            boxLocalProfileFile(owner.name),
+            input.resourceConfig,
+          ),
+        };
+      }
     }
     // After the write, so a failed write gives no notice for a runtime that was not written.
     if (input.resourceType === "runtime") {

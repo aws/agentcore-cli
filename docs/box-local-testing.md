@@ -236,6 +236,11 @@ profile that names a pack `box/<name>` fails: box refuses it and names the `@box
   them, and removes one when no host needs it. It never changes another target, also one whose name
   starts with `egress-`. `agentcore add gateway-target` refuses the names `bedrock`, `agentcore`,
   and `egress-*` on a Box gateway, so such a target comes only from an edit by hand or an older CLI.
+  Do not add the targets of a Box gateway yourself: add an `[egress]` entry or an HTTP `[mcp]`
+  server to `.box/<runtime>/local/profile.toml`, permit it in the profile's policy, and build writes
+  the target. `agentcore add gateway-target` gives a notice for each target you add to a Box gateway.
+  A passthrough target with an endpoint gets a route, and the policy still decides each request to
+  its host. Every other target type gets no route, so the box cannot call it, and build warns for it.
   `agentcore create` and `agentcore add runtime` write an empty entry for
   each new Box gateway, so build owns none of its targets until it writes one. For a gateway that
   the file does not list, which an older CLI made, build takes each `egress-` target that has the

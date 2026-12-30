@@ -8,6 +8,7 @@ import { boxNetworkRules } from "../boxProfileResolver-test-support";
 import type { PassthroughGatewayCheck } from "../backends/cdk/compatibility";
 import { boxSigningOf } from "./egress";
 import { boxGatewayIamWarnings, buildBoxNetwork } from "./network";
+import { boxGatewayTargetNotice } from "./projectGateways";
 import { parseResolvedPolicy } from "./policyParser";
 import { profilePlaces } from "./profileParser";
 import { targetOutboundAuth } from "./projectSpec";
@@ -1340,6 +1341,42 @@ describe("WebSocket", () => {
 });
 
 describe("warnings", () => {
+  describe("a target of the Box gateway that the box cannot call", () => {
+    const weather = {
+      name: "weather",
+      targetType: "mcpServer",
+      endpoint: "https://weather.example.com/mcp",
+    } as unknown as AgentCoreGatewayTarget;
+    const runtimeTool = {
+      name: "tool",
+      targetType: "httpRuntime",
+    } as unknown as AgentCoreGatewayTarget;
+    const userApi = passthrough("api", "https://api.example.com");
+    const warningsOf = (targets: AgentCoreGatewayTarget[]) =>
+      model("", {}, { targets }).network.warnings.filter((w) => w.includes("Box gateway"));
+
+    test("points to the profile for each target that has no route", () => {
+      expect(warningsOf([weather, runtimeTool])).toEqual([
+        `agentcore/agentcore.json: ${boxGatewayTargetNotice("agent-box-egress", "agent", PROFILE, weather)}.`,
+        `agentcore/agentcore.json: ${boxGatewayTargetNotice("agent-box-egress", "agent", PROFILE, runtimeTool)}.`,
+      ]);
+      expect(warningsOf([weather])[0]).toContain(
+        "the box cannot call its mcpServer target 'weather'",
+      );
+      expect(warningsOf([weather])[0]).toContain("add an [egress.<name>] entry for a host");
+    });
+
+    test("gives none for a passthrough target with an endpoint, which gets a route", () => {
+      expect(warningsOf([userApi])).toEqual([]);
+    });
+
+    test("gives none for a target that build owns", () => {
+      const owned = { ...weather, name: "egress-weather" } as AgentCoreGatewayTarget;
+      const r = model("", {}, { targets: [owned], ownedTargets: new Set(["egress-weather"]) });
+      expect(r.network.warnings.filter((w) => w.includes("cannot call"))).toEqual([]);
+    });
+  });
+
   test("names the rules Box enforces alone, and the Runtime route of a host only the policy names", () => {
     const r = model(
       reach("get", "httpbin.org", 'context.input.method == "GET"') +
