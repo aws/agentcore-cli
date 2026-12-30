@@ -416,6 +416,12 @@ describe("helpers", () => {
     expect(compactJson("")).toBe("");
   });
 
+  test("compactJson keeps integers above 2^53 exactly as sent", () => {
+    expect(compactJson('{ "id": 1750000000000000001, "n": [ 9007199254740993 ] }')).toBe(
+      '{"id":1750000000000000001,"n":[9007199254740993]}',
+    );
+  });
+
   test("newSessionId satisfies the service's 33-100 character constraint", () => {
     const id = newSessionId();
     expect(id.length).toBeGreaterThanOrEqual(33);

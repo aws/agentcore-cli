@@ -8,6 +8,7 @@ import { useLocation, useNavigate, useParams } from "react-router";
 import { ScrollView, type ScrollViewRef } from "ink-scroll-view";
 import cliTruncate from "cli-truncate";
 import type { ScreenProps } from "../../types";
+import { reformatJson } from "../../../io/jsonText";
 import { coreOptsFromCtx } from "../../utils";
 import { Layout } from "../../../components/Layout";
 import { MultilineInput } from "../../../components/MultilineInput";
@@ -291,7 +292,7 @@ export function RuntimeInvokeConsole({
       }
       if (kind === "json" && text !== undefined) {
         try {
-          const pretty = JSON.stringify(JSON.parse(text), null, 2);
+          const pretty = reformatJson(text, 2);
           updateExchange({ pretty });
         } catch {
           updateExchange({ note: "Invalid JSON response; showing raw text." });
