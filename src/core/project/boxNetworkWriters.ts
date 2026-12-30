@@ -4,7 +4,16 @@
  * agentcore.json: changes to agentcore.json, files, and `.env.local` entries. One output belongs
  * to one writer, and {@link boxNetworkEdits} refuses two writers that declare it.
  */
-import { copyFileSync, existsSync, mkdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { EnvLocalEntry } from "../../handlers/project/types";
@@ -36,6 +45,7 @@ import {
   type BoxKeySources,
 } from "./boxProfileCredentials";
 import { hasValue, type BoxEnvRoute } from "./boxProfileEgress";
+import { type FolderEntry, syncFolder } from "./syncFolder";
 import {
   boxTelemetryPolicy,
   boxTelemetryPolicyFile,
@@ -190,10 +200,31 @@ export function writeBoxNetworkFiles(projectRoot: string, files: readonly BoxNet
       if (existsSync(to)) unlinkSync(to);
       continue;
     }
+    if ("text" in file) {
+      if (holdsBytes(to, Buffer.from(file.text))) continue;
+      mkdirSync(dirname(to), { recursive: true });
+      writeFileSync(to, file.text);
+      continue;
+    }
+    const from = join(projectRoot, ...file.copyOf.split("/"));
+    if (holdsBytes(to, readFileSync(from)) && sameMode(to, from)) continue;
     mkdirSync(dirname(to), { recursive: true });
-    if ("text" in file) writeFileSync(to, file.text);
-    else copyFileSync(join(projectRoot, ...file.copyOf.split("/")), to);
+    copyFileSync(from, to);
   }
+}
+
+function holdsBytes(path: string, bytes: Buffer): boolean {
+  try {
+    const stats = lstatSync(path);
+    return stats.isFile() && stats.size === bytes.length && readFileSync(path).equals(bytes);
+  } catch {
+    return false;
+  }
+}
+
+function sameMode(path: string, from: string): boolean {
+  if (process.platform === "win32") return true;
+  return (statSync(path).mode & 0o7777) === (statSync(from).mode & 0o7777);
 }
 
 /**
@@ -626,13 +657,19 @@ export function writeRenderedBoxFiles(
   runtime: string,
   dist: string,
   files: readonly BoxNetworkFile[],
-): void {
-  const aws = boxAwsDir(runtime);
-  rmSync(join(projectRoot, ...aws.split("/")), { recursive: true, force: true });
-  writeBoxNetworkFiles(
-    projectRoot,
-    files.map((file) => ({ ...file, path: `${aws}/${file.path.slice(dist.length + 1)}` })),
-  );
+): boolean {
+  const entries = new Map<string, FolderEntry>();
+  for (const file of files) {
+    if ("remove" in file) continue;
+    const path = file.path.slice(dist.length + 1);
+    entries.set(
+      path,
+      "text" in file
+        ? { kind: "file", bytes: file.text }
+        : { kind: "copy", from: join(projectRoot, ...file.copyOf.split("/")) },
+    );
+  }
+  return syncFolder(join(projectRoot, ...boxAwsDir(runtime).split("/")), entries);
 }
 
 /** `policy` with `statement` after its own statements, or a policy of `statement` alone. */

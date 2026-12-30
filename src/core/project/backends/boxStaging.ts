@@ -1,37 +1,52 @@
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { ProjectStateError } from "../../../errors/errors";
 import type { Project } from "../../../handlers/project/types";
 import type { BoxNetwork } from "../boxNetwork";
 import {
   boxNetworkEdits,
   runtimeProfileWriter,
-  writeBoxNetworkFiles,
   writeRenderedBoxFiles,
+  type BoxNetworkFile,
   type StagedRuntime,
 } from "../boxNetworkWriters";
+import { type FolderEntry, syncFolder } from "../syncFolder";
 import { boxLocalProfileFile } from "../templates/boxProfile";
 
 /**
  * What the runtime profile writer writes from each runtime's Box network model for the runtimes of
- * `staged`, with the function that writes one runtime's files into its staged folder and a copy
- * into its `.box/<name>/aws/`.
+ * `staged`, with the function that gives one runtime's files in its staged folder.
  */
 export function stagedRuntimeProfiles(
   project: Project,
   networks: readonly BoxNetwork[],
   staged: readonly StagedRuntime[],
-): (runtime: StagedRuntime) => void {
+): (runtime: StagedRuntime) => readonly BoxNetworkFile[] {
   const { files } = boxNetworkEdits([runtimeProfileWriter(staged)], networks, {
     spec: project.spec,
     projectRoot: project.rootPath,
     env: {},
     envLocal: {},
   });
-  return ({ runtime, dist }) => {
-    const own = files.filter(({ path }) => path.startsWith(`${dist}/`));
-    writeBoxNetworkFiles(project.rootPath, own);
-    writeRenderedBoxFiles(project.rootPath, runtime, dist, own);
-  };
+  return ({ dist }) => files.filter(({ path }) => path.startsWith(`${dist}/`));
+}
+
+export function writeStagedRuntime(
+  projectRoot: string,
+  stage: StagedRuntime,
+  files: readonly BoxNetworkFile[],
+  base: ReadonlyMap<string, FolderEntry> = new Map(),
+): boolean {
+  const entries = new Map(base);
+  for (const file of files) {
+    const path = file.path.slice(stage.dist.length + 1);
+    if ("remove" in file) entries.delete(path);
+    else if ("text" in file) entries.set(path, { kind: "file", bytes: file.text });
+    else entries.set(path, { kind: "copy", from: join(projectRoot, ...file.copyOf.split("/")) });
+  }
+  const dist = syncFolder(join(projectRoot, ...stage.dist.split("/")), entries);
+  const aws = writeRenderedBoxFiles(projectRoot, stage.runtime, stage.dist, files);
+  return dist || aws;
 }
 
 /** A `COPY` of the whole staged folder, which takes the policy files in with the profile. */
