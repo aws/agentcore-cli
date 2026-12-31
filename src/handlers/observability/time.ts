@@ -18,15 +18,15 @@ export function parseTimeString(input: string, now: () => number = Date.now): nu
   if (trimmed === "now") return now();
 
   const relative = RELATIVE_DURATION_RE.exec(trimmed);
+  let timestamp = NaN;
   if (relative) {
-    return now() - parseInt(relative[1]!, 10) * UNIT_TO_MS[relative[2]!]!;
+    timestamp = now() - parseInt(relative[1]!, 10) * UNIT_TO_MS[relative[2]!]!;
+  } else if (/^\d{13,}$/.test(trimmed)) {
+    timestamp = parseInt(trimmed, 10);
+  } else if (!BARE_NUMBER_RE.test(trimmed)) {
+    timestamp = Date.parse(trimmed);
   }
-  if (/^\d{13,}$/.test(trimmed)) return parseInt(trimmed, 10);
-
-  if (!BARE_NUMBER_RE.test(trimmed)) {
-    const timestamp = Date.parse(trimmed);
-    if (!Number.isNaN(timestamp)) return timestamp;
-  }
+  if (Number.isFinite(new Date(timestamp).getTime())) return timestamp;
 
   throw new InputValidationError(
     `Invalid time string: "${input}". Use relative durations (5m, 1h, 2d), ` +
