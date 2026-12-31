@@ -14,6 +14,8 @@ import type {
   ListEventsOutput,
   ListMemoryRecordsInput,
   ListMemoryRecordsOutput,
+  RetrieveMemoryRecordsInput,
+  RetrieveMemoryRecordsOutput,
   ListSessionsInput,
   ListSessionsOutput,
 } from "@aws-sdk/client-bedrock-agentcore";
@@ -36,6 +38,11 @@ export interface CoreMemoryClient {
     input: ListMemoryRecordsInput,
     options: CoreOptions,
   ): Promise<ListMemoryRecordsOutput>;
+
+  retrieveMemoryRecords(
+    input: RetrieveMemoryRecordsInput,
+    options: CoreOptions,
+  ): Promise<RetrieveMemoryRecordsOutput>;
 
   getEvent(input: GetEventInput, options: CoreOptions): Promise<GetEventOutput>;
 

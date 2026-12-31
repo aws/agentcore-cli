@@ -6,6 +6,7 @@
 import { ResourceNotFoundError } from "../../../errors";
 import type { HttpRequest, HttpRequestHandler, HttpResponse } from "../../../io/httpServer";
 import { handleInvocations } from "./invocations";
+import { handleListMemoryRecords, handleSearchMemoryRecords } from "./memory";
 import { handleMcpProxy, handleA2aAgentCard } from "./proxies";
 import { handleResources } from "./resources";
 import { apiError, asString, errorMessage, json, parseJsonBody, parseTimeParam } from "./respond";
@@ -69,6 +70,12 @@ async function route(deps: InspectorDeps, request: HttpRequest): Promise<HttpRes
     return handleA2aAgentCard(deps, url, request.signal);
   }
   if (method === "GET" && pathname === "/api/resources") return handleResources(deps);
+  if (method === "GET" && pathname === "/api/memory") {
+    return handleListMemoryRecords(deps, url);
+  }
+  if (method === "POST" && pathname === "/api/memory/search") {
+    return handleSearchMemoryRecords(deps, request);
+  }
   if (method === "GET" && !pathname.startsWith("/api/")) {
     const asset = await serveAsset(deps, pathname);
     if (asset) return asset;
