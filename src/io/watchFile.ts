@@ -1,4 +1,5 @@
-import { watch } from "node:fs";
+import { realpathSync, watch } from "node:fs";
+import { basename, dirname } from "node:path";
 
 export type FileWatcher = (path: string, onChange: () => void, signal: AbortSignal) => void;
 
@@ -11,7 +12,12 @@ export type FileWatcher = (path: string, onChange: () => void, signal: AbortSign
 export const watchFile: FileWatcher = (path, onChange, signal, debounceMs = 150) => {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const watcher = watch(path, () => {
+    // Many editors save by renaming a new file over the old one. A watch on the file itself stays
+    // with the replaced file and misses every later save, so watch its folder instead.
+    const target = realpathSync(path);
+    const name = basename(target);
+    const watcher = watch(dirname(target), (_event, changed) => {
+      if (changed !== null && changed !== name) return;
       clearTimeout(timer);
       timer = setTimeout(onChange, debounceMs);
     });
