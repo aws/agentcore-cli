@@ -7,6 +7,7 @@ import { FormCheckboxMultiSelect } from "../../../../components/FormCheckboxMult
 import { FormTextInput } from "../../../../components/FormTextInput";
 import { darkTheme } from "../../../../components/ui/_core.js";
 import {
+  MultiTextField,
   Step,
   Summary,
   TextField,
@@ -20,6 +21,7 @@ import {
   ONLINE_EVAL_MAX_EVALUATORS,
   OnlineEvalConfigNameSchema,
   OnlineEvalEvaluatorsSchema,
+  OnlineEvalSessionTimeoutMinutesSchema,
 } from "../../../../projectSchemas/online-eval-config";
 import { ProjectKey } from "../../../../router";
 import type { ScreenProps } from "../../../types";
@@ -137,6 +139,7 @@ interface OnlineEvalFormValues extends TrafficSourceFormValues {
   includeCustomEvaluators: boolean;
   customEvaluators: string;
   samplingRate: string;
+  sessionTimeoutMinutes: string;
 }
 
 function firstError(error: unknown): string {
@@ -165,6 +168,8 @@ export function toOnlineEvalInput(values: OnlineEvalFormValues): OnlineEvalInput
     ...toTrafficSourceInput(values),
     evaluators: evaluatorsOf(values),
     samplingRate: Number(values.samplingRate),
+    sessionTimeoutMinutes:
+      values.sessionTimeoutMinutes.trim() === "" ? undefined : Number(values.sessionTimeoutMinutes),
   };
 }
 
@@ -174,6 +179,9 @@ function summaryOf(values: OnlineEvalFormValues): Record<string, string> {
     ...trafficSourceSummary(values),
     evaluators: evaluatorsOf(values).join(", "),
     sampling: `${values.samplingRate}%`,
+    ...(values.sessionTimeoutMinutes.trim() !== ""
+      ? { "session timeout": `${values.sessionTimeoutMinutes} minutes` }
+      : {}),
   };
 }
 
@@ -246,6 +254,7 @@ function AddOnlineEvalWizard({
     includeCustomEvaluators: false,
     customEvaluators: "",
     samplingRate: "",
+    sessionTimeoutMinutes: "",
   });
   const set = (update: Partial<OnlineEvalFormValues>) =>
     setValues((current) => ({ ...current, ...update }));
@@ -324,16 +333,31 @@ function AddOnlineEvalWizard({
         />
       </Step>
 
-      <Step stepKey="sampling" prompt="what percentage of sessions should be sampled?">
-        <TextField
-          label="Sampling rate"
-          help="a percentage from 0.01 through 100"
-          placeholder="10"
-          value={values.samplingRate}
-          onChange={(samplingRate) => set({ samplingRate })}
-          required
-          decimal
-          schema={z.number().min(0.01).max(100)}
+      <Step stepKey="sampling" prompt="how should sessions be sampled?">
+        <MultiTextField
+          inputs={[
+            {
+              key: "sampling-rate",
+              label: "Sampling rate",
+              help: "a percentage from 0.01 through 100",
+              placeholder: "10",
+              value: values.samplingRate,
+              onChange: (samplingRate) => set({ samplingRate }),
+              required: true,
+              decimal: true,
+              schema: z.number().min(0.01).max(100),
+            },
+            {
+              key: "session-timeout",
+              label: "Session timeout",
+              help: "optional · minutes of inactivity, 1 through 1440 · defaults to 5",
+              placeholder: "5",
+              value: values.sessionTimeoutMinutes,
+              onChange: (sessionTimeoutMinutes) => set({ sessionTimeoutMinutes }),
+              number: true,
+              schema: OnlineEvalSessionTimeoutMinutesSchema,
+            },
+          ]}
         />
       </Step>
 

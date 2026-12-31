@@ -52,4 +52,16 @@ describe("online evaluation custom validation", () => {
       }).success,
     ).toBe(false);
   });
+  it.each([
+    [1, true],
+    [1440, true],
+    [0, false],
+    [1441, false],
+    [1.5, false],
+  ])("session timeout of %p minutes is valid: %p", (sessionTimeoutMinutes, valid) => {
+    const source = { ...base, agent: "agent" };
+    expect(OnlineEvalConfigSchema.safeParse({ ...source, sessionTimeoutMinutes }).success).toBe(
+      valid,
+    );
+  });
 });

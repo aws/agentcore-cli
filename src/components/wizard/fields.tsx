@@ -470,6 +470,8 @@ export type TextInputSpec = {
   // number makes validation fail unless the value is all digits, and hands the
   // schema a Number rather than the string; typing itself is not restricted.
   number?: boolean;
+  // decimal is number for a value that may have a fraction.
+  decimal?: boolean;
 };
 
 export type MultiTextFieldProps = {
@@ -499,6 +501,7 @@ export function MultiTextField({ inputs }: MultiTextFieldProps) {
       required: input.required ?? false,
       schema: input.schema,
       number: input.number ?? false,
+      decimal: input.decimal ?? false,
     });
 
   useInput((_input, key) => {

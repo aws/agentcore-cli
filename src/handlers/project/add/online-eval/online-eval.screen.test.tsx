@@ -34,9 +34,14 @@ const PROJECT_EVALUATOR = {
   },
 };
 
-async function finishSampling(screen: RenderScreenResult, samplingRate = "10"): Promise<void> {
-  await waitForText(screen.lastFrame, "what percentage of sessions should be sampled?");
+async function enterSamplingRate(screen: RenderScreenResult, samplingRate = "10"): Promise<void> {
+  await waitForText(screen.lastFrame, "how should sessions be sampled?");
   await screen.write(samplingRate);
+  await screen.press("return");
+}
+
+async function finishSampling(screen: RenderScreenResult, samplingRate = "10"): Promise<void> {
+  await enterSamplingRate(screen, samplingRate);
   await screen.press("return");
 }
 
@@ -279,10 +284,39 @@ describe("project add online-eval wizard", () => {
     await waitForText(screen.lastFrame, "which evaluators should score it?");
     await screen.write(" ");
     await screen.press("return");
-    await finishSampling(screen, "0.001");
+    await enterSamplingRate(screen, "0.001");
 
     await waitForText(screen.lastFrame, ">=0.01");
-    expect(screen.lastFrame()).toContain("what percentage of sessions should be sampled?");
+    expect(screen.lastFrame()).toContain("how should sessions be sampled?");
+    screen.unmount();
+  });
+
+  test("saves a session timeout within the service range", async () => {
+    const projectRoot = await inProject();
+    const screen = renderScreen("/agentcore/add/online-eval");
+    await reachEvaluatorStep(screen, "timed_quality");
+    await screen.write(" ");
+    await screen.press("return");
+    await enterSamplingRate(screen);
+
+    await screen.write("0");
+    await screen.press("return");
+    await waitForText(screen.lastFrame, ">=1");
+    await screen.press("backspace");
+    await screen.write("45");
+    await screen.press("return");
+
+    await waitForText(
+      screen.lastFrame,
+      "this online evaluation config will be added to agentcore.json",
+    );
+    expect(flatFrame(screen.lastFrame)).toContain("session timeout 45 minutes");
+    await screen.press("return");
+    await waitForText(screen.lastFrame, "added online-eval config 'timed_quality'");
+
+    expect((await projectSpec(projectRoot)).onlineEvalConfigs[0]).toMatchObject({
+      sessionTimeoutMinutes: 45,
+    });
     screen.unmount();
   });
 

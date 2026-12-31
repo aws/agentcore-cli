@@ -1,7 +1,10 @@
 import z from "zod";
 import { createHandler, flag, ProjectKey } from "../../../../router";
 import { InputValidationError } from "../../../../errors";
-import { OnlineEvalConfigSchema } from "../../../../projectSchemas/online-eval-config";
+import {
+  OnlineEvalConfigSchema,
+  OnlineEvalSessionTimeoutMinutesSchema,
+} from "../../../../projectSchemas/online-eval-config";
 import { parseTags, tagsFlag } from "../../../utils";
 import type { AwsDeploymentTarget } from "../../../../projectSchemas/aws-targets";
 import type { AddResourceInput, Project } from "../../types";
@@ -21,6 +24,7 @@ export interface OnlineEvalInput {
   serviceNames?: string[];
   evaluators: string[];
   samplingRate: number;
+  sessionTimeoutMinutes?: number;
   description?: string;
   enableOnCreate?: boolean;
   tags?: Record<string, string>;
@@ -64,6 +68,7 @@ export function toAddOnlineEvalInput(
     serviceNames: input.serviceNames,
     evaluators: input.evaluators,
     samplingRate: input.samplingRate,
+    sessionTimeoutMinutes: input.sessionTimeoutMinutes,
     description: input.description,
     enableOnCreate: input.enableOnCreate,
     tags: input.tags,
@@ -115,6 +120,13 @@ export const createAddOnlineEvalHandler = (config: AddProjectResourceConfig) =>
         "percentage of sessions to sample (0.01-100)",
         z.number().min(0.01).max(100),
       ),
+      // The default differs from the 15 of `eval online-eval create`: there the service fills it
+      // in, while a project deploys through @aws/agentcore-cdk, which sends 5 when it is absent.
+      flag(
+        "session-timeout-minutes",
+        "minutes of inactivity before a session is considered complete (1-1440, default 5)",
+        OnlineEvalSessionTimeoutMinutesSchema.optional(),
+      ),
       flag(
         "description",
         "a description of the config's monitoring purpose",
@@ -140,6 +152,7 @@ export const createAddOnlineEvalHandler = (config: AddProjectResourceConfig) =>
           serviceNames: flags["service-name"],
           evaluators: flags["evaluators"],
           samplingRate: flags["sampling-rate"],
+          sessionTimeoutMinutes: flags["session-timeout-minutes"],
           description: flags["description"],
           enableOnCreate:
             flags["enable-on-create"] === undefined

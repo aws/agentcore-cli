@@ -121,6 +121,22 @@ describe("project add online-eval", () => {
       { enableOnCreate: false },
     ],
     [
+      "session timeout",
+      [
+        "--name",
+        "x",
+        "--agent",
+        "agent",
+        "--evaluators",
+        "Builtin.Correctness",
+        "--sampling-rate",
+        "5",
+        "--session-timeout-minutes",
+        "45",
+      ],
+      { sessionTimeoutMinutes: 45 },
+    ],
+    [
       "tags",
       [
         "--name",
@@ -187,6 +203,27 @@ describe("project add online-eval", () => {
       expect(io.stderr()).toContain("become available after you deploy");
       expect(io.stderr()).toContain(application);
     }
+  });
+
+  test("keeps a hand-written session timeout and writes none when the flag is absent", async () => {
+    const { projectRoot, cleanup } = await initProject({
+      flags: ["--template", "agent-python-minimal"],
+    });
+    cleanups.push(cleanup);
+    const source = ["--agent", "agent", "--evaluators", "Builtin.Correctness"];
+    await run(["add", "online-eval", "--name", "first", "--sampling-rate", "5", ...source]);
+
+    const specPath = join(projectRoot, "agentcore", "agentcore.json");
+    const spec = await Bun.file(specPath).json();
+    spec.onlineEvalConfigs[0].sessionTimeoutMinutes = 45;
+    await Bun.write(specPath, JSON.stringify(spec));
+
+    await run(["add", "online-eval", "--name", "second", "--sampling-rate", "5", ...source]);
+
+    const saved = await Bun.file(specPath).json();
+    expect(saved.onlineEvalConfigs[0]).toMatchObject({ name: "first", sessionTimeoutMinutes: 45 });
+    expect(saved.onlineEvalConfigs[1].name).toBe("second");
+    expect(saved.onlineEvalConfigs[1]).not.toHaveProperty("sessionTimeoutMinutes");
   });
 
   test("rejects a duplicate online-eval name", async () => {
@@ -324,6 +361,22 @@ describe("project add online-eval", () => {
       ["--name", "x", "--evaluators", "e", "--sampling-rate", "10"],
     ],
     ["no evaluator", ["--name", "x", "--agent", "a", "--sampling-rate", "10"]],
+    [
+      "--session-timeout-minutes above the service maximum",
+      [
+        "--name",
+        "x",
+        "--agent",
+        "agent",
+        "--evaluators",
+        "Builtin.Correctness",
+        "--sampling-rate",
+        "10",
+        "--session-timeout-minutes",
+        "1441",
+      ],
+      "<=1440",
+    ],
     [
       "--endpoint without --agent",
       [
