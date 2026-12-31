@@ -1,36 +1,14 @@
 // Decodes OTLP/HTTP protobuf payloads (the only protocol Python and Node OTEL
-// SDKs export over HTTP) with the generated types from @opentelemetry/otlp-transformer.
-// The version is pinned: newer releases dropped the generated request decoders.
-import root from "@opentelemetry/otlp-transformer/build/src/generated/root";
+// SDKs export over HTTP). The decoder lives in this tree so the CLI no longer
+// pins @opentelemetry/otlp-transformer for generated request types that later
+// releases dropped, which also kept the deprecated sdk-trace-base package in
+// the published install graph.
 import { type HttpRequest, type HttpResponse, startHttpServer } from "../../../io";
+import { decodeExportLogsServiceRequest, decodeExportTraceServiceRequest } from "./otlpProtobuf";
 import { TraceStore } from "./store";
 import type { OtlpPayload } from "./types";
 
-/** The slice of a generated protobufjs message type the collector (and its tests) use. */
-export interface OtlpMessageType {
-  decode(data: Uint8Array): unknown;
-  fromObject(object: object): unknown;
-  encode(message: unknown): { finish(): Uint8Array };
-}
-
-// The generated root's declaration file types it as an opaque protobufjs Root,
-// so the real static-message shape is asserted once, here.
-const { trace, logs } = (
-  root as unknown as {
-    opentelemetry: {
-      proto: {
-        collector: {
-          trace: { v1: { ExportTraceServiceRequest: OtlpMessageType } };
-          logs: { v1: { ExportLogsServiceRequest: OtlpMessageType } };
-        };
-      };
-    };
-  }
-).opentelemetry.proto.collector;
-
-export const ExportTraceServiceRequest = trace.v1.ExportTraceServiceRequest;
-export const ExportLogsServiceRequest = logs.v1.ExportLogsServiceRequest;
-type OtlpDecoder = Pick<OtlpMessageType, "decode">;
+type OtlpDecoder = (data: Uint8Array) => unknown;
 
 export interface OtelCollector {
   /** The port the OTLP/HTTP receiver listens on. */
@@ -82,10 +60,10 @@ async function route(
   onError?: (error: unknown) => void,
 ): Promise<HttpResponse> {
   if (request.method === "POST" && request.url === "/v1/traces") {
-    return ingest(request, store, ExportTraceServiceRequest, "resourceSpans", onError);
+    return ingest(request, store, decodeExportTraceServiceRequest, "resourceSpans", onError);
   }
   if (request.method === "POST" && request.url === "/v1/logs") {
-    return ingest(request, store, ExportLogsServiceRequest, "resourceLogs", onError);
+    return ingest(request, store, decodeExportLogsServiceRequest, "resourceLogs", onError);
   }
   if (request.method === "GET" && request.url === "/") {
     return json(200, { status: "ok" });
@@ -125,16 +103,7 @@ function decodePayload(body: Buffer, contentType: string, decoder: OtlpDecoder):
   if (contentType.includes("application/json")) {
     return JSON.parse(body.toString());
   }
-  return decodeProtobufToPlainObject(body, decoder);
-}
-
-/**
- * Decode a protobuf export and flatten it to plain objects. The JSON round-trip
- * is what does the flattening: protobufjs renders Long as string and bytes as
- * base64, which is exactly the wire shape the rest of the code reads.
- */
-function decodeProtobufToPlainObject(body: Buffer, decoder: OtlpDecoder): unknown {
-  return JSON.parse(JSON.stringify(decoder.decode(new Uint8Array(body))));
+  return decoder(new Uint8Array(body));
 }
 
 /**
