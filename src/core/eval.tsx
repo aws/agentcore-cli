@@ -781,6 +781,19 @@ export class EvalClient implements CoreEvalClient {
     input: StartBatchEvaluationInput,
     options: CoreOptions,
   ): Promise<StartBatchEvaluationResponse> {
+    if (input.groundTruth !== undefined && !Array.isArray(input.groundTruth)) {
+      throw new InputValidationError(
+        "Invalid value for option '--ground-truth': expected a JSON array",
+      );
+    }
+    for (const [index, metadata] of (input.groundTruth ?? []).entries()) {
+      if (!isPlainObject(metadata)) {
+        throw new InputValidationError(
+          `Invalid value for option '--ground-truth': entry ${index} must be a JSON object`,
+        );
+      }
+      requireGroundTruthSessionId(metadata.sessionId, index, "sessionId");
+    }
     const dataSourceConfig = await this.dataSourceConfigForSource(input.source, options);
     return this.clients.data(toClientConfig(options)).send(
       new StartBatchEvaluationCommand({
@@ -907,11 +920,34 @@ export class EvalClient implements CoreEvalClient {
     return traces;
   }
 
-  async evaluate(input: EvaluateInput, options: CoreOptions): Promise<EvaluateResult> {
+  async evaluate(
+    input: EvaluateInput,
+    options: CoreOptions,
+    onWarning?: (message: string) => void,
+  ): Promise<EvaluateResult> {
+    const refsBySession = groupRefsBySession(input.groundTruth);
     const data = this.clients.data(toClientConfig(options));
     const control = this.clients.control(toClientConfig(options));
     const levels = await resolveEvaluatorLevels(input.evaluatorIds, control, options);
-    const refsBySession = groupRefsBySession(input.groundTruth);
+
+    // A reference is useful only if some evaluator will issue an Evaluate call
+    // for its session. TRACE and TOOL_CALL evaluators skip sessions with no IDs
+    // at that level, so warn for those as well as session IDs absent from traces.
+    const sessionsWithTargets = new Set<string>();
+    for (const evaluatorId of input.evaluatorIds) {
+      const level = levels.get(evaluatorId) ?? "SESSION";
+      for (const trace of input.traces) {
+        if (targetBatches(level, trace).length > 0) sessionsWithTargets.add(trace.sessionId);
+      }
+    }
+    const unusedReferenceSessions = [...refsBySession.keys()].filter(
+      (sessionId) => !sessionsWithTargets.has(sessionId),
+    );
+    if (unusedReferenceSessions.length > 0) {
+      const warning = `ground-truth entries reference sessions not evaluated: ${unusedReferenceSessions.join(", ")}`;
+      this.logger.warn(warning);
+      onWarning?.(warning);
+    }
 
     const results: EvaluationResultContent[] = [];
     // Sessions that actually produced Evaluate results — distinct from the sessions
@@ -2024,6 +2060,10 @@ async function resolveEvaluatorLevels(
   return levels;
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 // groupRefsBySession indexes ground-truth reference inputs by the session they
 // apply to (context.spanContext.sessionId), so each Evaluate call attaches only its
 // own session's references — the synchronous Evaluate shape, not batch's job-level
@@ -2032,15 +2072,41 @@ function groupRefsBySession(
   groundTruth: EvaluationReferenceInput[] | undefined,
 ): Map<string, EvaluationReferenceInput[]> {
   const map = new Map<string, EvaluationReferenceInput[]>();
-  for (const ref of groundTruth ?? []) {
-    const sessionId =
-      ref.context && "spanContext" in ref.context ? ref.context.spanContext?.sessionId : undefined;
-    if (!sessionId) continue;
+  if (groundTruth === undefined) return map;
+  if (!Array.isArray(groundTruth)) {
+    throw new InputValidationError(
+      "Invalid value for option '--ground-truth': expected a JSON array",
+    );
+  }
+  for (const [index, ref] of groundTruth.entries()) {
+    if (!isPlainObject(ref)) {
+      throw new InputValidationError(
+        `Invalid value for option '--ground-truth': entry ${index} must be a JSON object`,
+      );
+    }
+    const context = isPlainObject(ref.context) ? ref.context : undefined;
+    const spanContext =
+      context && isPlainObject(context.spanContext) ? context.spanContext : undefined;
+    const rawSessionId = spanContext?.sessionId;
+    const sessionId = requireGroundTruthSessionId(
+      rawSessionId,
+      index,
+      "context.spanContext.sessionId",
+    );
     const list = map.get(sessionId);
-    if (list) list.push(ref);
-    else map.set(sessionId, [ref]);
+    if (list) list.push(ref as EvaluationReferenceInput);
+    else map.set(sessionId, [ref as EvaluationReferenceInput]);
   }
   return map;
+}
+
+function requireGroundTruthSessionId(sessionId: unknown, index: number, field: string): string {
+  if (typeof sessionId !== "string" || sessionId.trim().length === 0) {
+    throw new InputValidationError(
+      `Invalid value for option '--ground-truth': entry ${index} is missing ${field}`,
+    );
+  }
+  return sessionId;
 }
 
 // targetBatches splits a session's evaluation targets into <=10-id Evaluate calls.

@@ -490,7 +490,11 @@ export interface CoreEvalClient {
   // evaluate runs evaluators synchronously over already-gathered traces via the
   // Evaluate API and returns per-session scores. No job, no CloudWatch — the
   // trace read happened in getTracesForAgent.
-  evaluate(input: EvaluateInput, options: CoreOptions): Promise<EvaluateResult>;
+  evaluate(
+    input: EvaluateInput,
+    options: CoreOptions,
+    onWarning?: (message: string) => void,
+  ): Promise<EvaluateResult>;
   // invokeDataset replays a dataset against the runtime (invoke per example, client-side,
   // one session each) and returns the created sessions + neutral ground truth. Grader-
   // agnostic: the handler composes it with startBatchEvaluation (or, later, evaluate).

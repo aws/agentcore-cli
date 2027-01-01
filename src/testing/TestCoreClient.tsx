@@ -2326,7 +2326,11 @@ export class TestEvalClient implements CoreEvalClient {
     return this.getTracesResponse;
   }
 
-  async evaluate(input: EvaluateInput, options: CoreOptions): Promise<EvaluateResult> {
+  async evaluate(
+    input: EvaluateInput,
+    options: CoreOptions,
+    _onWarning?: (message: string) => void,
+  ): Promise<EvaluateResult> {
     this.calls.push({ method: "evaluate", args: [input, options] });
     if (this.error) throw this.error;
     return this.evaluateResponse;

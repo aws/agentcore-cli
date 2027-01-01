@@ -2,7 +2,7 @@ import z from "zod";
 import { createHandler, flag } from "../../../../router";
 import { InputValidationError } from "../../../../errors";
 import { JsonRendererKey } from "../../../../tui";
-import { SourceResolver, type AppIO } from "../../../../io";
+import { SourceResolver, warn, type AppIO } from "../../../../io";
 import type { Core } from "../../../types";
 import type { EvaluationReferenceInput } from "@aws-sdk/client-bedrock-agentcore";
 import { coreOptsFromCtx, parseJsonArrayFlag } from "../../../utils";
@@ -115,6 +115,7 @@ export const createEvaluateOnDemandHandler = (core: Core, io: AppIO) =>
       const result = await core.eval.evaluate(
         { traces, evaluatorIds: flags["evaluators"], groundTruth },
         opts,
+        (message) => warn(io, message),
       );
       ctx.require(JsonRendererKey).renderJson(result);
     },
