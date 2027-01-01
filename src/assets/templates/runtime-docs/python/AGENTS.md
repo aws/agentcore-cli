@@ -83,7 +83,7 @@ in more detail.
 ## Must not
 
 - Do not hardcode secrets or put `.env` files in this folder. Use
-  `agentcore add credential` and `@requires_api_key`.
+  `agentcore add credentials` and `@requires_api_key`.
 - Do not edit `agentcore/agentcore.json` unless the user asks. Set the build
   settings in the code instead (`Dockerfile`, `requires-python`,
   `[tool.agentcore] entrypoint`); the CLI updates `agentcore.json` from them.

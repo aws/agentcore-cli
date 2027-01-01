@@ -289,7 +289,7 @@ variables named after the resource:
   `AGENTCORE_GATEWAY_<NAME>_ARN` and `AGENTCORE_GATEWAY_<NAME>_AUTH_TYPE`, where
   `<NAME>` is the gateway name in upper case with every character other than
   letters and digits turned into `_`.
-- Credential (`agentcore add credential`): `CREDENTIAL_<NAME>_NAME`, the
+- Credential (`agentcore add credentials`): `CREDENTIAL_<NAME>_NAME`, the
   provider name (not the secret), where `<NAME>` is the credential name in
   upper case with `.` and `-` turned into `_`.
 
@@ -306,7 +306,7 @@ Read these from `process.env` and handle them being missing, so your code
 still runs before the resource exists.
 
 **API keys** (for example for a non-Bedrock model provider): add them with
-`agentcore add credential`. The secret is never put in an environment
+`agentcore add credentials`. The secret is never put in an environment
 variable. Fetch it at runtime through AgentCore Identity with `withApiKey`
 from `bedrock-agentcore`, using the provider name from
 `CREDENTIAL_<NAME>_NAME`.
