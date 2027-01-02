@@ -35,7 +35,8 @@ test("asks Bedrock about the model id as given, in the caller's region", async (
 
 test.each<[string, Partial<GetFoundationModelAvailabilityCommandOutput>, boolean]>([
   [
-    // What Bedrock answers for the default model in an account it reports as authorized.
+    // Bedrock answers this before an account's first invoke creates the agreement, and also
+    // for a model it refuses the account, so it cannot count as a refusal.
     "an authorized model whose agreement reads NOT_AVAILABLE",
     {
       authorizationStatus: "AUTHORIZED",
@@ -63,6 +64,33 @@ test.each<[string, Partial<GetFoundationModelAvailabilityCommandOutput>, boolean
     "a model the account is not entitled to",
     { authorizationStatus: "AUTHORIZED", entitlementAvailability: "NOT_AVAILABLE" },
     false,
+  ],
+  [
+    "a model whose agreement is still being set up",
+    {
+      authorizationStatus: "AUTHORIZED",
+      entitlementAvailability: "AVAILABLE",
+      agreementAvailability: { status: "PENDING" },
+    },
+    false,
+  ],
+  [
+    "a model whose agreement could not be completed",
+    {
+      authorizationStatus: "AUTHORIZED",
+      entitlementAvailability: "AVAILABLE",
+      agreementAvailability: { status: "ERROR", errorMessage: "INVALID_PAYMENT_INSTRUMENT" },
+    },
+    false,
+  ],
+  [
+    "a model with a completed agreement",
+    {
+      authorizationStatus: "AUTHORIZED",
+      entitlementAvailability: "AVAILABLE",
+      agreementAvailability: { status: "AVAILABLE" },
+    },
+    true,
   ],
 ])("%s", async (_name, availability, expected) => {
   const { client } = clientAnswering(availability);
