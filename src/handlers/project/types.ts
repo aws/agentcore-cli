@@ -23,7 +23,7 @@ import type { AgentCoreGateway, AgentCoreGatewayTarget } from "../../projectSche
 import type { PolicyEngineSchema, PolicySchema } from "../../projectSchemas/policy";
 import type { AwsDeploymentTarget } from "../../projectSchemas/aws-targets";
 import type { ProgressEvent } from "../../tui/progress";
-import type { AwsCredentialProvider } from "../../core/types";
+import type { AwsCredentialProvider, CoreOptions } from "../../core/types";
 import type { LegacyProjectInfo } from "../../core/project/legacy/types";
 import { RuntimeTemplateProfileSchema } from "./templateProfile";
 
@@ -597,6 +597,17 @@ export type RemoveResourceResult = RemoveResourcesResult & {
   /** What the removal changed that the user should know, such as a gateway that loses its route. */
   notices?: string[];
 };
+
+/** What the project commands ask of Amazon Bedrock itself, as opposed to AgentCore. */
+export interface CoreBedrockModelClient {
+  /**
+   * Whether the credentials in `options` have access to `modelId`, a foundation model or
+   * inference profile id, in that region. Bedrock answers without the model being invoked.
+   * Rejects when it gives no answer: no credentials, no permission to ask, an id it does
+   * not know.
+   */
+  hasModelAccess(modelId: string, options: CoreOptions, signal?: AbortSignal): Promise<boolean>;
+}
 
 /**
  * The primary interface for interacting with projects

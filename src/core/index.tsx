@@ -4,6 +4,9 @@ import { IAMClient } from "@aws-sdk/client-iam";
 import { CloudWatchLogsClient } from "@aws-sdk/client-cloudwatch-logs";
 import { XRayClient } from "@aws-sdk/client-xray";
 import { ApplicationSignalsClient } from "@aws-sdk/client-application-signals";
+import { BedrockClient } from "@aws-sdk/client-bedrock";
+import { BedrockModelClient } from "./bedrockModels";
+import { createBedrockClient } from "./factories";
 import { EvalClient } from "./eval";
 import { GatewayClient } from "./gateway";
 import { HarnessClient } from "./harness";
@@ -21,6 +24,7 @@ import type {
   ClientConfig,
   CoreFetch,
   CreateApplicationSignalsClient,
+  CreateBedrockClient,
   CreateCloudFormationClient,
   CreateControlClient,
   CreateDataClient,
@@ -40,6 +44,7 @@ export type {
   ClientConfig,
   CoreFetch,
   CreateApplicationSignalsClient,
+  CreateBedrockClient,
   CreateControlClient,
   CreateCloudFormationClient,
   CreateDataClient,
@@ -56,6 +61,7 @@ type CoreClientConfig = {
   createLogsClient: CreateLogsClient;
   createXrayClient: CreateXrayClient;
   createApplicationSignalsClient: CreateApplicationSignalsClient;
+  createBedrockClient?: CreateBedrockClient;
   logger: Logger;
   fetch?: CoreFetch;
   newSessionId?: () => string;
@@ -77,6 +83,7 @@ export class CoreClient implements AwsClients {
   private logsClients = new ClientCache<CloudWatchLogsClient>();
   private xrayClients = new ClientCache<XRayClient>();
   private applicationSignalsClients = new ClientCache<ApplicationSignalsClient>();
+  private bedrockClients = new ClientCache<BedrockClient>();
 
   private readonly createControlClient: CreateControlClient;
   private readonly createDataClient: CreateDataClient;
@@ -84,6 +91,7 @@ export class CoreClient implements AwsClients {
   private readonly createLogsClient: CreateLogsClient;
   private readonly createXrayClient: CreateXrayClient;
   private readonly createApplicationSignalsClient: CreateApplicationSignalsClient;
+  private readonly createBedrockClient: CreateBedrockClient;
   private logger: Logger;
 
   // Feature-scoped sub-clients. Access as e.g. `coreClient.harness.getHarness(...)`.
@@ -96,6 +104,7 @@ export class CoreClient implements AwsClients {
   readonly observability: ObservabilityClient;
   readonly policy: PolicyClient;
   readonly payment: PaymentClient;
+  readonly bedrockModels: BedrockModelClient = new BedrockModelClient(this);
 
   readonly projectManager: ProjectManager;
   readonly bedrockAgentImporter: CoreBedrockAgentImporter;
@@ -109,6 +118,7 @@ export class CoreClient implements AwsClients {
     this.createLogsClient = config.createLogsClient;
     this.createXrayClient = config.createXrayClient;
     this.createApplicationSignalsClient = config.createApplicationSignalsClient;
+    this.createBedrockClient = config.createBedrockClient ?? createBedrockClient;
     this.logger = config.logger;
     const fetch = config.fetch ?? globalThis.fetch;
     const cloudWatch = new CloudWatchClient(this);
@@ -193,6 +203,12 @@ export class CoreClient implements AwsClients {
   // creating and caching it on first use (used to enable Transaction Search).
   applicationSignals(config: ClientConfig): ApplicationSignalsClient {
     return this.applicationSignalsClients.get(config, this.createApplicationSignalsClient);
+  }
+
+  // bedrock returns the Amazon Bedrock control-plane client for `config`, creating and
+  // caching it on first use (used to ask whether a model is usable before an agent calls it).
+  bedrock(config: ClientConfig): BedrockClient {
+    return this.bedrockClients.get(config, this.createBedrockClient);
   }
 }
 

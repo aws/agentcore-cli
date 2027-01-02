@@ -182,6 +182,7 @@ function harness(options: HarnessOptions = {}) {
   const handler = createDevProjectHandler({
     io: io.io,
     harness: harnessClient,
+    bedrockModels: core.bedrockModels,
     runners: { CodeZip: codeZip.runner, Container: container.runner },
     loadDevEnvironment:
       options.loadEnvironment ??
@@ -242,6 +243,7 @@ function harness(options: HarnessOptions = {}) {
     legacyDeployments,
     resolutions,
     harnessClient,
+    bedrockModels: core.bedrockModels,
     io,
     ui,
     watchers,
@@ -570,6 +572,74 @@ describe("project dev build warmup hook", () => {
     const subject = harness({ codeZip: briefRunner() });
     await subject.run({ agent: "orders" });
     expect(subject.io.stderr()).not.toContain("GET /ping");
+  });
+});
+
+describe("project dev model access", () => {
+  const MODEL_ID = "global.anthropic.claude-sonnet-5-5";
+  const withModel = (model: Pick<ProjectRuntime, "modelProvider" | "modelId">): ProjectRuntime => ({
+    ...runtime("orders"),
+    ...model,
+  });
+
+  test("dev warns when the account has no access to the Bedrock model a runtime records, and still starts it", async () => {
+    const subject = harness({
+      project: project(withModel({ modelProvider: "Bedrock", modelId: MODEL_ID })),
+    });
+    subject.bedrockModels.withoutAccess.add(MODEL_ID);
+
+    await subject.run({ agent: "orders" });
+
+    expect(subject.io.stderr()).toContain(
+      "Warning: Amazon Bedrock reports that the active AWS credentials have no access to the model " +
+        `'${MODEL_ID}' in us-west-2, so runtime 'orders' may fail when it calls it. ` +
+        "Get access to the model, or change the model the code in app/orders calls and the " +
+        "modelId of runtime 'orders' in agentcore/agentcore.json.",
+    );
+    expect(subject.bedrockModels.calls).toEqual([
+      { modelId: MODEL_ID, options: { region: "us-west-2" } },
+    ]);
+    expect(subject.codeZip.inputs).toHaveLength(1);
+  });
+
+  test.each<[string, Pick<ProjectRuntime, "modelProvider" | "modelId">, Error | undefined, number]>(
+    [
+      [
+        "Bedrock cannot be asked",
+        { modelProvider: "Bedrock", modelId: MODEL_ID },
+        new Error("denied"),
+        1,
+      ],
+      // Its model lives in code the user may have changed since the scaffold.
+      ["the runtime records no model id", { modelProvider: "Bedrock" }, undefined, 0],
+      [
+        "the runtime calls another provider",
+        { modelProvider: "OpenAI", modelId: MODEL_ID },
+        undefined,
+        0,
+      ],
+    ],
+  )("dev gives no model access warning when %s", async (_name, model, error, asked) => {
+    const subject = harness({ project: project(withModel(model)) });
+    subject.bedrockModels.withoutAccess.add(MODEL_ID);
+    subject.bedrockModels.error = error;
+
+    await subject.run({ agent: "orders" });
+
+    expect(subject.io.stderr()).not.toContain("no access to the model");
+    expect(subject.bedrockModels.calls).toHaveLength(asked);
+    expect(subject.codeZip.inputs).toHaveLength(1);
+  });
+
+  test("dev gives no model access warning when the account has access to the model", async () => {
+    const subject = harness({
+      project: project(withModel({ modelProvider: "Bedrock", modelId: MODEL_ID })),
+    });
+
+    await subject.run({ agent: "orders" });
+
+    expect(subject.io.stderr()).not.toContain("no access to the model");
+    expect(subject.bedrockModels.calls).toHaveLength(1);
   });
 });
 

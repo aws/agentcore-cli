@@ -234,6 +234,94 @@ describe("project create", () => {
     expect(existsSync(join(directory, "BoxApp", "agentcore", "agentcore.json"))).toBe(true);
   });
 
+  const createModelApp = (template: string, core: TestCoreClient, ...flags: string[]) =>
+    run(
+      [
+        "create",
+        "--name",
+        "ModelApp",
+        "--template",
+        template,
+        "--region",
+        "us-west-2",
+        "--skip-install",
+        "--skip-git",
+        ...flags,
+      ],
+      { core },
+    );
+  const NO_MODEL_ACCESS_WARNING =
+    "Warning: Amazon Bedrock reports that the active AWS credentials have no access to the model " +
+    `'${DEFAULT_MODEL_IDS.Bedrock}' in us-west-2, so runtime 'agent' may fail when it calls it. ` +
+    "Get access to the model, or change the model the code in app/agent calls";
+
+  // The box template records its model id in agentcore.json, and its Box gateway lets the agent
+  // call only that model, so the warning names both places; the other leaves it to the code.
+  test.each([
+    ["agent-python-strands", "."],
+    [
+      "agent-python-strands-box",
+      " and the modelId of runtime 'agent' in agentcore/agentcore.json.",
+    ],
+  ])(
+    "create --template %s warns when the account has no access to its Bedrock model, and still creates it",
+    async (template, ending) => {
+      const { path: directory, cleanup } = await inTempDirectory();
+      cleanups.push(cleanup);
+      const core = new TestCoreClient();
+      core.bedrockModels.withoutAccess.add(DEFAULT_MODEL_IDS.Bedrock);
+
+      const { io } = await createModelApp(template, core);
+
+      expect(io.stderr()).toContain(`${NO_MODEL_ACCESS_WARNING}${ending}`);
+      expect(core.bedrockModels.calls).toEqual([
+        { modelId: DEFAULT_MODEL_IDS.Bedrock, options: { region: "us-west-2" } },
+      ]);
+      expect(existsSync(join(directory, "ModelApp", "agentcore", "agentcore.json"))).toBe(true);
+    },
+  );
+
+  test("create --json keeps the model access warning out of the JSON it prints", async () => {
+    cleanups.push((await inTempDirectory()).cleanup);
+    const core = new TestCoreClient();
+    core.bedrockModels.withoutAccess.add(DEFAULT_MODEL_IDS.Bedrock);
+
+    const { io } = await createModelApp("agent-python-strands", core, "--json");
+
+    expect(JSON.parse(io.stdout())).toMatchObject({ operation: "create" });
+    expect(io.stderr()).toContain(NO_MODEL_ACCESS_WARNING);
+  });
+
+  test.each<[string, string, (core: TestCoreClient) => void, number]>([
+    ["the account has access to the model", "agent-python-strands", () => {}, 1],
+    [
+      "Bedrock cannot be asked",
+      "agent-python-strands",
+      (core) => {
+        core.bedrockModels.withoutAccess.add(DEFAULT_MODEL_IDS.Bedrock);
+        core.bedrockModels.error = new Error("Could not load credentials from any providers");
+      },
+      1,
+    ],
+    [
+      "the template calls no model",
+      "agent-python-minimal",
+      (core) => core.bedrockModels.withoutAccess.add(DEFAULT_MODEL_IDS.Bedrock),
+      0,
+    ],
+  ])("create gives no model access warning when %s", async (_name, template, arrange, asked) => {
+    const { path: directory, cleanup } = await inTempDirectory();
+    cleanups.push(cleanup);
+    const core = new TestCoreClient();
+    arrange(core);
+
+    const { io } = await createModelApp(template, core);
+
+    expect(io.stderr()).not.toContain("no access to the model");
+    expect(core.bedrockModels.calls).toHaveLength(asked);
+    expect(existsSync(join(directory, "ModelApp", "agentcore", "agentcore.json"))).toBe(true);
+  });
+
   test.each(["agent-python-strands", "empty"])(
     "create --template %s --containment private-vpc is refused and writes nothing",
     async (template) => {

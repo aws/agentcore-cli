@@ -45,6 +45,7 @@ export function createProjectHandlers(
 
   const createHandler = createCreateProjectHandler({
     projectManager,
+    bedrockModels: core.bedrockModels,
     io,
     middlewares: [withTuiWhenInteractive(core, io)],
   });
@@ -60,6 +61,7 @@ export function createProjectHandlers(
       projectManager,
       runV0Deploy: runLegacyDeploy,
       harness: core.harness,
+      bedrockModels: core.bedrockModels,
       io,
       middlewares: [withProjectMiddleware],
       runners: {

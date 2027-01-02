@@ -219,6 +219,9 @@ function recordingGatewayClient(responses: unknown[]): {
     applicationSignals: () => {
       throw new Error("unexpected Application Signals client");
     },
+    bedrock: () => {
+      throw new Error("unexpected Bedrock client");
+    },
   };
   return {
     client: new GatewayClient(clients, globalThis.fetch, createSilentLogger()),

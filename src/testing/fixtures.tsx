@@ -8,9 +8,11 @@ import type { CloudWatchLogsClient } from "@aws-sdk/client-cloudwatch-logs";
 import type { CloudFormationClient } from "@aws-sdk/client-cloudformation";
 import type { XRayClient } from "@aws-sdk/client-xray";
 import type { ApplicationSignalsClient } from "@aws-sdk/client-application-signals";
+import type { BedrockClient } from "@aws-sdk/client-bedrock";
 import type {
   ClientConfig,
   CreateApplicationSignalsClient,
+  CreateBedrockClient,
   CreateCloudFormationClient,
   CreateControlClient,
   CreateDataClient,
@@ -21,6 +23,7 @@ import type {
 } from "../core/types";
 import {
   createApplicationSignalsClient,
+  createBedrockClient,
   createCloudFormationClient,
   createControlClient,
   createDataClient,
@@ -245,6 +248,7 @@ export function fixtureFactories(dir: string): {
   createLogsClient: CreateLogsClient;
   createXrayClient: CreateXrayClient;
   createApplicationSignalsClient: CreateApplicationSignalsClient;
+  createBedrockClient: CreateBedrockClient;
 } {
   return {
     createCloudFormationClient: (config) => {
@@ -290,6 +294,12 @@ export function fixtureFactories(dir: string): {
       return {
         send: makeRecordingSend(real, dir),
       } as unknown as ApplicationSignalsClient;
+    },
+    createBedrockClient: (config: ClientConfig) => {
+      const real = createBedrockClient(config);
+      return {
+        send: makeRecordingSend(real, dir),
+      } as unknown as BedrockClient;
     },
   };
 }

@@ -80,6 +80,15 @@ template created with no API key, build reads the provider's key (such as `OPENA
 your shell or `agentcore/.env.local`, adds a credential such as `openai`, and deploy provisions
 that key in AgentCore Identity.
 
+When the scaffolded agent calls an Amazon Bedrock model that the active AWS credentials have no
+access to, `agentcore create` prints a warning naming the model and still creates the project, so
+you hear about it before the agent's first invoke fails. `agentcore dev` gives the same warning
+for a runtime whose model id `agentcore/agentcore.json` records. The check calls
+`bedrock:GetFoundationModelAvailability` and is skipped without credentials or that permission.
+It reports what that API reports: a model agreement that is pending or failed, or an account that
+is not authorized or entitled. It cannot see an account-level restriction, which Bedrock reports
+only when the model is invoked (`... is not available for this account`).
+
 To bring your own code into a project instead, add a runtime for it:
 
 ```bash

@@ -6,6 +6,7 @@ import { detectProjectFormat, enclosingProjectRoot } from "./core/project/fsUtil
 import { createRuntimeShellOpener } from "./core/runtimeShell";
 import {
   createApplicationSignalsClient,
+  createBedrockClient,
   createCloudFormationClient,
   createControlClient,
   createDataClient,
@@ -96,6 +97,7 @@ process.exit(
         createLogsClient,
         createXrayClient,
         createApplicationSignalsClient,
+        createBedrockClient,
         openRuntimeShell: createRuntimeShellOpener(),
         logger: rootLogger.child({ module: "core" }),
       });

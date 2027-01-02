@@ -29,11 +29,13 @@ import {
 import {
   CONTAINMENT_LEVELS,
   PRIVATE_VPC_NOTE,
+  type CoreBedrockModelClient,
   type CreateProjectInput,
   type ModelProvider,
   type ProjectManager,
   type ScaffoldHarnessInput,
 } from "../types";
+import { scaffoldedModelAccessWarnings } from "../modelAccess";
 import { ProjectNameSchema } from "../../../projectSchemas/project";
 import { DEFAULT_TARGET_NAME } from "../../../projectSchemas/aws-targets";
 import {
@@ -58,6 +60,7 @@ import { toLiteLlmGatewayModel } from "../../harness/liteLlmGateway";
 
 type CreateProjectHandlerConfig = {
   projectManager: ProjectManager;
+  bedrockModels: CoreBedrockModelClient;
   io: AppIO;
   middlewares?: Middleware[];
 };
@@ -214,6 +217,14 @@ export const createCreateProjectHandler = (config: CreateProjectHandlerConfig) =
         io: config.io,
         interactive: ctx.require(JsonKey) ? false : undefined,
       });
+      for (const warning of await scaffoldedModelAccessWarnings(
+        config.bedrockModels,
+        project.spec.runtimes,
+        createInput.scaffoldRuntimeInput,
+        region,
+      )) {
+        config.io.stderr.write(`Warning: ${warning}\n`);
+      }
 
       renderResult<ProjectMutationResult>(
         ctx,
