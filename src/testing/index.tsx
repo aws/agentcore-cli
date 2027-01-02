@@ -10,6 +10,7 @@ export {
 export { testIO, ttyTestIO, type TestIO, type TestIOOptions, type TtyInput } from "./testIO";
 export { tick, waitFor, WaitForTimeoutError } from "./timing";
 export {
+  TestBedrockModelClient,
   TestCoreClient,
   TestGatewayClient,
   TestHarnessClient,

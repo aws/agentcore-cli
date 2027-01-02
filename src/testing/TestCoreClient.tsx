@@ -223,7 +223,7 @@ import type {
 import { isTerminalStatus } from "../core/batchEvaluationResults";
 import { abortable } from "../core/abortable";
 import type { CoreFetch, CoreOptions, CreateCloudFormationClient } from "../core/types";
-import type { ProjectManager } from "../handlers/project/types";
+import type { CoreBedrockModelClient, ProjectManager } from "../handlers/project/types";
 import type {
   CorePolicyClient,
   GeneratePolicyInput,
@@ -2767,6 +2767,20 @@ export class TestPolicyClient implements CorePolicyClient {
 }
 
 // TestCoreClient implements the Core contract with fully controllable sub-clients.
+export class TestBedrockModelClient implements CoreBedrockModelClient {
+  readonly calls: { modelId: string; options: CoreOptions }[] = [];
+  /** Model ids Bedrock reports the caller has no access to; every other id is accessible. */
+  readonly withoutAccess = new Set<string>();
+  /** When set, the check itself fails, as it does with no credentials or no permission to ask. */
+  error: Error | undefined;
+
+  async hasModelAccess(modelId: string, options: CoreOptions): Promise<boolean> {
+    this.calls.push({ modelId, options });
+    if (this.error) throw this.error;
+    return !this.withoutAccess.has(modelId);
+  }
+}
+
 export class TestCoreClient implements Core {
   readonly harness = new TestHarnessClient();
   readonly identity = new TestIdentityClient();
@@ -2777,6 +2791,7 @@ export class TestCoreClient implements Core {
   readonly eval = new TestEvalClient();
   readonly observability = new TestObservabilityClient();
   readonly policy = new TestPolicyClient();
+  readonly bedrockModels = new TestBedrockModelClient();
   fetch: CoreFetch = (async () => {
     throw new Error("TestCoreClient.fetch is not configured; set it in the test that needs it");
   }) as unknown as CoreFetch;

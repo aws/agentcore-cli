@@ -88,6 +88,7 @@ function stubClients(options: {
     logs: () => client,
     xray: () => client,
     applicationSignals: () => client,
+    bedrock: () => client,
   };
 }
 

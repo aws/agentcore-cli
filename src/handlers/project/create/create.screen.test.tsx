@@ -630,6 +630,26 @@ describe("project create wizard", () => {
     await waitForText(r.lastFrame, "choose a model provider");
   }
 
+  test("the wizard warns when the account has no access to the Bedrock model it scaffolded", async () => {
+    cleanups.push((await inTempDirectory()).cleanup);
+    const core = new TestCoreClient();
+    core.bedrockModels.withoutAccess.add(STRANDS_BEDROCK_MODEL_ID);
+    const r = renderScreen("/agentcore/create", { core });
+
+    await walkToStrandsModelStep(r, "NoAccess");
+    await r.press("return"); // focus model id
+    await waitForText(r.lastFrame, STRANDS_BEDROCK_MODEL_ID);
+    await r.press("return"); // accept model id
+    await waitForText(r.lastFrame, "this project will be created");
+    await r.press("return");
+
+    await waitForText(r.lastFrame, "✔ project created in ./NoAccess", 5000);
+    expect(flatFrame(r.lastFrame)).toContain(
+      `no access to the model '${STRANDS_BEDROCK_MODEL_ID}' in ${REGION}, so runtime 'agent' may fail`,
+    );
+    r.unmount();
+  }, 10000);
+
   test("the model step's keys: esc leaves the list, arrows move between fields, enter returns to a missing one", async () => {
     cleanups.push((await inTempDirectory()).cleanup);
     const r = renderScreen("/agentcore/create");

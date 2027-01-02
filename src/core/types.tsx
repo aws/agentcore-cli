@@ -1,5 +1,6 @@
 import type { BedrockAgentCoreControlClient } from "@aws-sdk/client-bedrock-agentcore-control";
 import type { BedrockAgentCoreClient } from "@aws-sdk/client-bedrock-agentcore";
+import type { BedrockClient } from "@aws-sdk/client-bedrock";
 import type { IAMClient } from "@aws-sdk/client-iam";
 import type { CloudWatchLogsClient } from "@aws-sdk/client-cloudwatch-logs";
 import type { CloudFormationClient } from "@aws-sdk/client-cloudformation";
@@ -54,6 +55,7 @@ export type CreateIamClient = (config: ClientConfig) => IAMClient;
 export type CreateLogsClient = (config: ClientConfig) => CloudWatchLogsClient;
 export type CreateXrayClient = (config: ClientConfig) => XRayClient;
 export type CreateApplicationSignalsClient = (config: ClientConfig) => ApplicationSignalsClient;
+export type CreateBedrockClient = (config: ClientConfig) => BedrockClient;
 export type CreateCloudFormationClient = (config: CredentialedClientConfig) => CloudFormationClient;
 export type CreateSecretsManagerClient = (config: CredentialedClientConfig) => SecretsManagerClient;
 export type CoreFetch = (
@@ -77,4 +79,7 @@ export interface AwsClients {
   // agent spans land in `aws/spans` for evaluations to read.
   xray(config: ClientConfig): XRayClient;
   applicationSignals(config: ClientConfig): ApplicationSignalsClient;
+  // bedrock is the Amazon Bedrock control plane, a separate service from AgentCore: it
+  // answers whether the caller may use a model without the model being invoked.
+  bedrock(config: ClientConfig): BedrockClient;
 }

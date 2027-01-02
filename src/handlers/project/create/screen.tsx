@@ -62,6 +62,7 @@ import {
   stripCreateRegionUnavailableDefaults,
   validateCreateRegionSupport,
 } from "./region";
+import { scaffoldedModelAccessWarnings } from "../modelAccess";
 
 const theme = darkTheme;
 
@@ -269,7 +270,16 @@ export function ProjectCreateScreen({ ctx, core }: ScreenProps) {
         if (stripped !== undefined) yield { type: "step" as const, message: stripped };
         const boxWarning = boxRegionWarning(input, resolvedRegion);
         if (boxWarning !== undefined) yield { type: "warning" as const, message: boxWarning };
-        return yield* core.projectManager.create({ ...input, region: resolvedRegion });
+        const project = yield* core.projectManager.create({ ...input, region: resolvedRegion });
+        for (const message of await scaffoldedModelAccessWarnings(
+          core.bedrockModels,
+          project.spec.runtimes,
+          input.scaffoldRuntimeInput,
+          resolvedRegion,
+        )) {
+          yield { type: "warning" as const, message };
+        }
+        return project;
       }}
       runningLabel={`creating ${values.name}…`}
       successLabel={

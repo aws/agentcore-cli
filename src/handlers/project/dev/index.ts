@@ -38,7 +38,8 @@ import type { CoreHarnessClient } from "../../harness/types";
 import { DEFAULT_TARGET_NAME } from "../../../projectSchemas/aws-targets";
 import { isBoxProject } from "../../../projectSchemas/project";
 import { createDeployProjectHandler, DEPLOY_NEXT_STEP } from "../deploy";
-import type { Project, ProjectManager } from "../types";
+import type { CoreBedrockModelClient, Project, ProjectManager } from "../types";
+import { bedrockModelAccessWarnings } from "../modelAccess";
 import { BMA_TEMPLATE_NAME, isBmaRuntime } from "../bma";
 import type { DevEnvironmentLoader } from "./environment";
 import type { DevEvent, DevRunner, DevTraceCollector, DevTraceCollectorStarter } from "./types";
@@ -66,6 +67,7 @@ export type DevProjectHandlerConfig = {
   /** Re-resolves the project after a config change to pick up runtime edits. */
   projectManager: ProjectManager;
   harness: Pick<CoreHarnessClient, "getHarness" | "invokeHarness">;
+  bedrockModels: CoreBedrockModelClient;
   /** Overrides how the supervisor decides an agent is ready (defaults to a real TCP poll). */
   waitReady?: SupervisorConfig["waitReady"];
   /** HTTP client for the `/ping` check and warmup hook calls; defaults to the global fetch. */
@@ -430,6 +432,13 @@ async function runRuntimeDev({
         for (const runtime of runtimes) {
           const warning = hooksConfigurationWarning(runtime);
           if (warning) renderStatus({ io: config.io, message: `Warning: ${warning}`, json });
+        }
+        for (const warning of await bedrockModelAccessWarnings(
+          config.bedrockModels,
+          runtimes,
+          region,
+        )) {
+          renderStatus({ io: config.io, message: `Warning: ${warning}`, json });
         }
         const sharedHookPort = runtimes.length > 1 ? sharedHookPortError(runtimes) : undefined;
         // Headless starts every agent at once; the Inspector starts them one by one on request.
