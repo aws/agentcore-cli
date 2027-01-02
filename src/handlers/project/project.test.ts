@@ -253,12 +253,19 @@ describe("project create", () => {
   const NO_MODEL_ACCESS_WARNING =
     "Warning: Amazon Bedrock reports that the active AWS credentials have no access to the model " +
     `'${DEFAULT_MODEL_IDS.Bedrock}' in us-west-2, so runtime 'agent' may fail when it calls it. ` +
-    "Get access to the model, or change the model the code in app/agent calls.";
+    "Get access to the model, or change the model the code in app/agent calls";
 
-  // The box template records its model id in agentcore.json; the other leaves it to the code.
-  test.each(["agent-python-strands", "agent-python-strands-box"])(
+  // The box template records its model id in agentcore.json, and its Box gateway lets the agent
+  // call only that model, so the warning names both places; the other leaves it to the code.
+  test.each([
+    ["agent-python-strands", "."],
+    [
+      "agent-python-strands-box",
+      " and the modelId of runtime 'agent' in agentcore/agentcore.json.",
+    ],
+  ])(
     "create --template %s warns when the account has no access to its Bedrock model, and still creates it",
-    async (template) => {
+    async (template, ending) => {
       const { path: directory, cleanup } = await inTempDirectory();
       cleanups.push(cleanup);
       const core = new TestCoreClient();
@@ -266,7 +273,7 @@ describe("project create", () => {
 
       const { io } = await createModelApp(template, core);
 
-      expect(io.stderr()).toContain(NO_MODEL_ACCESS_WARNING);
+      expect(io.stderr()).toContain(`${NO_MODEL_ACCESS_WARNING}${ending}`);
       expect(core.bedrockModels.calls).toEqual([
         { modelId: DEFAULT_MODEL_IDS.Bedrock, options: { region: "us-west-2" } },
       ]);

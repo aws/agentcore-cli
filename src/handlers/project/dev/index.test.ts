@@ -593,7 +593,8 @@ describe("project dev model access", () => {
     expect(subject.io.stderr()).toContain(
       "Warning: Amazon Bedrock reports that the active AWS credentials have no access to the model " +
         `'${MODEL_ID}' in us-west-2, so runtime 'orders' may fail when it calls it. ` +
-        "Get access to the model, or change the model the code in app/orders calls.",
+        "Get access to the model, or change the model the code in app/orders calls and the " +
+        "modelId of runtime 'orders' in agentcore/agentcore.json.",
     );
     expect(subject.bedrockModels.calls).toEqual([
       { modelId: MODEL_ID, options: { region: "us-west-2" } },
